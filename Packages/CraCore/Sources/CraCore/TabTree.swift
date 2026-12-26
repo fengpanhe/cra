@@ -65,6 +65,21 @@ public struct TabTreeIndex {
         return order[row.subtreeRange]
     }
 
+    /// Columns that continue below this row. A parent's line ends at its
+    /// last direct child, even when that child has descendants of its own.
+    /// Compute only for mounted rows to keep deep trees linear in storage.
+    public func continuingGuideLevels(for id: UUID) -> [Int] {
+        guard var child = rows[id] else { return [] }
+        var levels: [Int] = []
+        while let parentID = child.parentID, let parent = rows[parentID] {
+            if child.subtreeRange.upperBound < parent.subtreeRange.upperBound {
+                levels.append(parent.depth)
+            }
+            child = parent
+        }
+        return levels
+    }
+
     public func ancestors(of id: UUID) -> [UUID] {
         var result: [UUID] = []
         var cursor = rows[id]?.parentID

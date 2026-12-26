@@ -995,8 +995,12 @@ final class SpaceListView: NSView, NSDraggingSource {
                     ? row.parent.flatMap { store.liveFolder(containing: $0) }?.liveFolder.flatMap { LiveFolderPluginStore.shared.entry(for: $0)?.icon }
                     : HomePage.rowShowsMark(opens: store.settings.newTabOpens, emptyTab: item.isEmptyTab, customIcon: tab.customIconKey != nil,
                                             asked: store.homeAddressTabs.contains(item.id)) ? HomeRowMark.image : nil
+                var guides: [Int] = []
+                if treeIndent > 0, let node = row.tree, node.depth > 0, let parent = row.parent {
+                    guides = store.treeIndex(in: parent)?.continuingGuideLevels(for: node.id) ?? []
+                }
                 return .tab(TabRowModel(
-                    id: item.id, depth: row.depth, tree: row.tree, treeIndent: treeIndent, pinned: pinned, title: title, customTitle: item.title != nil,
+                    id: item.id, depth: row.depth, tree: row.tree, treeIndent: treeIndent, treeGuides: guides, pinned: pinned, title: title, customTitle: item.title != nil,
                     tabColor: store.settings.tabColors ? item.tabColor : nil,
                     renameText: item.title ?? title, subtitle: subtitle,
                     icon: img, flipIcon: flip, liveIcon: liveIcon,

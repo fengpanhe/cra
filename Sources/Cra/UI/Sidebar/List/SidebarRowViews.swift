@@ -600,6 +600,9 @@ final class SidebarGlyphButton: NSView, SidebarGlassButton {
 
     /// The double-headed ↻'s turn at either end of a load (#1733).
     func spin(_ direction: RefreshButton.Spin) { glyph.spin(direction) }
+    // Keep the button's hit area and accessibility action over the favicon.
+    func showGlyph(_ visible: Bool) { glyph.alphaValue = visible ? 1 : 0 }
+
     /// cra://debug?refreshButton=: the drawn glyph's height in points (#1733).
     var debugGlyphHeight: CGFloat { glyph.image?.size.height ?? 0 }
 
@@ -2163,6 +2166,7 @@ struct TabRowModel: Equatable {
     var depth: Int
     var tree: TabTreeIndex.Row? = nil
     var treeIndent: CGFloat = 16
+    var treeGuides: [Int] = []
     var pinned: Bool
     var title: String
     var customTitle: Bool
@@ -2238,7 +2242,7 @@ final class TabRowView: SidebarRowView, ArcTooltipTarget, NSTextFieldDelegate {
             let help = closed ? L10n.tr("Expand Branch") : L10n.tr("Collapse Branch")
             treeArrow.colors = colors
             treeArrow.setSymbol(closed ? "chevron.right" : "chevron.down", iconSize: 10, help: help,
-                                animated: model?.tree != nil && !ReduceMotion.isOn)
+                                animated: isHovered && model?.tree != nil && !ReduceMotion.isOn)
             treeArrow.exposeAsButton(help)
             treeArrow.isHidden = false
         } else if model?.tree != nil { treeArrow.isHidden = true }
@@ -2251,6 +2255,8 @@ final class TabRowView: SidebarRowView, ArcTooltipTarget, NSTextFieldDelegate {
             guides?.isHidden = false
             guides?.ink = colors.separator
             guides?.step = m.treeIndent
+            guides?.parentLevel = row.depth - 1
+            guides?.continuing = m.treeGuides
             guides?.needsDisplay = true
         } else { guides?.isHidden = true }
         closeKind = nil
@@ -2348,7 +2354,9 @@ final class TabRowView: SidebarRowView, ArcTooltipTarget, NSTextFieldDelegate {
         if (m.subtitle == nil) != (model?.subtitle == nil) || m.depth != model?.depth || m.navigatedAway != model?.navigatedAway {
             needsLayout = true
         }
-        if m.tree != model?.tree || (m.tree != nil && m.treeIndent != model?.treeIndent) { applyTree(m) }
+        if m.tree != model?.tree || (m.tree != nil && (m.treeIndent != model?.treeIndent || m.treeGuides != model?.treeGuides)) {
+            applyTree(m)
+        }
         model = m
         renameSweep.update(effectToken: m.tidyRename?.token, editing: m.editing)
         if overIcon, !canReset { overIcon = false; stopWatchingFlags(); needsLayout = true }
@@ -2731,6 +2739,9 @@ final class TabRowView: SidebarRowView, ArcTooltipTarget, NSTextFieldDelegate {
     /// the slash hides on the icon and, on a background row, on the body too.
     private func refreshIcon() {
         guard let m = model else { return }
+        let branch = (m.tree?.descendantCount ?? 0) > 0
+        favicon.isHidden = branch && isHovered
+        if branch { treeArrow.showGlyph(isHovered) }
         if overIcon && !separating {
             favicon.show(m.homeIcon, flip: m.homeFlipIcon, colors: colors, opacity: m.fade)
         } else if let icon = m.liveIcon {
@@ -3005,17 +3016,19 @@ final class TabRowView: SidebarRowView, ArcTooltipTarget, NSTextFieldDelegate {
         let h = bounds.height
         let start = CraMetrics.rowLeading + CGFloat(m.depth) * CraMetrics.indent
         let offset = min(CGFloat(m.tree?.depth ?? 0) * m.treeIndent, max(0, bounds.width - start - 180))
-        if m.tree != nil {
-            treeArrow.frame = NSRect(x: start + offset, y: (h - 16) / 2, width: 16, height: 16)
-            guides?.frame = NSRect(x: start + 8, y: 0, width: offset, height: h)
-        }
-        let lead = RecordingDot.leading(iconX: Double(start + offset + (m.tree == nil ? 0 : 18)), recording: showsCaptureDot)
+        let lead = RecordingDot.leading(iconX: Double(start + offset), recording: showsCaptureDot)
         if let dx = lead.dotX {
             let d = CGFloat(RecordingDot.diameter)
             captureDot.frame = NSRect(x: CGFloat(dx), y: (h - d) / 2, width: d, height: d)
         }
         var x = CGFloat(lead.iconX)
         favicon.frame = NSRect(x: x, y: (h - CraMetrics.favicon) / 2, width: CraMetrics.favicon, height: CraMetrics.favicon)
+        if (m.tree?.descendantCount ?? 0) > 0 { treeArrow.frame = favicon.frame }
+        if let guides, !guides.isHidden {
+            // For small indent settings keep the elbow just left of the icon.
+            let shift = max(0, CraMetrics.favicon / 2 + 4 - m.treeIndent)
+            guides.frame = NSRect(x: start + CraMetrics.favicon / 2 - shift, y: 0, width: offset + shift, height: h)
+        }
         if let glow = agentGlow, !glow.isHidden { glow.place(around: fillRect, radius: fillCorner) }
         if let tint = agentTint, !tint.isHidden { tint.place(over: fillRect, radius: fillCorner) }
         if m.navigatedAway {
@@ -5801,18 +5814,33 @@ extension SidebarGlyphButton: PointerHovering {
 private final class TabTreeGuides: NSView {
     var ink = NSColor.separatorColor
     var step: CGFloat = 16
+    var parentLevel = 0
+    var continuing: [Int] = []
+    override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override func draw(_ dirtyRect: NSRect) {
-        guard step > 0 else { return }
+        guard step > 0, bounds.width > 0 else { return }
         ink.setStroke()
         let path = NSBezierPath()
         path.lineWidth = 1
-        for x in stride(from: CGFloat(0.5), to: bounds.width, by: step) {
+        // Leave the favicon unobstructed, including at the indentation cap.
+        let end = max(0, bounds.width - CraMetrics.favicon / 2 - 2)
+        for level in continuing {
+            let x = CGFloat(level) * step + 0.5
+            guard x <= end else { continue }
             path.move(to: NSPoint(x: x, y: 0))
             path.line(to: NSPoint(x: x, y: bounds.height))
         }
-        path.move(to: NSPoint(x: max(0, bounds.width - step), y: bounds.midY))
-        path.line(to: NSPoint(x: bounds.width, y: bounds.midY))
+        let x = CGFloat(parentLevel) * step + 0.5
+        if x <= end {
+            if !continuing.contains(parentLevel) {
+                path.move(to: NSPoint(x: x, y: 0))
+                path.line(to: NSPoint(x: x, y: bounds.midY))
+            } else {
+                path.move(to: NSPoint(x: x, y: bounds.midY))
+            }
+            path.line(to: NSPoint(x: end, y: bounds.midY))
+        }
         path.stroke()
     }
 }

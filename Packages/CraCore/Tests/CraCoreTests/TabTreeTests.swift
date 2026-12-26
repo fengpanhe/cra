@@ -48,6 +48,20 @@ struct TabTreeTests {
         #expect(TabTreeEdits.move([d], to: .detach, in: tree)?.order == [a, b, c, d, e])
     }
 
+    @Test func guidesEndOnLastDirectChild() {
+        var f = Fixture()
+        let root = f.add(), first = f.add(root), one = f.add(first), two = f.add(first)
+        let last = f.add(root), leaf = f.add(last)
+        _ = f.add()
+        let tree = f.tree()
+        #expect(tree.continuingGuideLevels(for: root).isEmpty)
+        #expect(tree.continuingGuideLevels(for: first) == [0])
+        #expect(tree.continuingGuideLevels(for: one) == [1, 0])
+        #expect(tree.continuingGuideLevels(for: two) == [0])
+        #expect(tree.continuingGuideLevels(for: last).isEmpty)
+        #expect(tree.continuingGuideLevels(for: leaf).isEmpty)
+    }
+
     @Test func boundariesAndInference() {
         var f = Fixture()
         let a = f.add(), b = f.add(referrer: a)
