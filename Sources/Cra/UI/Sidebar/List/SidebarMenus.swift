@@ -154,7 +154,7 @@ enum SidebarMenus {
         if list.closeGroup(for: id).count > 1, group != [id] { return picked(group, clicked: id, list: list) }
         guard let item = store.item(id), let tab = item.tab else { return menu }
         let open = store.isSelected(id, window: ui.windowID)
-        if let tree = store.treeForTab(id, window: ui.windowID), let row = tree.rows[id] {
+        if let tree = store.treeForTab(id), let row = tree.displayedRow(id, collapsed: store.treeWindowState(ui.windowID).collapsedTreeTabs) {
             add(menu, L10n.tr("New Child Tab")) { actions.newChildTab(id) }
             let sub = submenu(menu, L10n.tr("Tree Tabs"))
             if row.descendantCount > 0 {

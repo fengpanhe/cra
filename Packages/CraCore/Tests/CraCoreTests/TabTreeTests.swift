@@ -1,4 +1,4 @@
-import CraCore
+@testable import CraCore
 import Foundation
 import Testing
 
@@ -18,19 +18,23 @@ struct TabTreeTests {
             return row.id
         }
 
-        func tree(_ collapsed: Set<UUID> = [], infer: Bool = false) -> TabTreeIndex {
-            TabTreeIndex(list, collapsed: collapsed, infer: infer) { items[$0] }
+        func tree(infer: Bool = false) -> TabTreeIndex {
+            TabTreeIndex(list, infer: infer) { items[$0] }
         }
     }
 
     @Test func projectionAndMovement() {
         var f = Fixture()
         let a = f.add(), b = f.add(a), d = f.add(b), c = f.add(a), e = f.add()
-        let tree = f.tree([b])
+        let tree = f.tree()
         #expect(tree.rows[a]?.descendantCount == 3)
         #expect(tree.rows[d]?.depth == 2)
-        #expect(tree.rows[d]?.isVisible == false)
-        #expect(tree.rows[c]?.isVisible == true)
+        #expect(Array(tree.visibleIndices(collapsed: [b])) == [0, 1, 3, 4])
+        #expect(Array(tree.visibleIndices(collapsed: [a, b])) == [0, 4])
+        #expect(Array(tree.visibleIndices(in: 1..<4, collapsed: [b])) == [1, 3])
+        #expect(tree.displayedRow(b, collapsed: [b])?.isCollapsed == true)
+        #expect(tree.displayedRow(b, collapsed: [])?.isCollapsed == false)
+        #expect(Array(tree.visibleIndices(collapsed: [])) == Array(0..<5))
         #expect(tree.ancestors(of: d) == [b, a])
         #expect(tree.roots(of: [d, b, c]) == [b, c])
         let move = TabTreeEdits.move([d, b], to: .child(e), in: tree)
@@ -53,6 +57,7 @@ struct TabTreeTests {
         let c = f.add(a, referrer: a), d = f.add(UUID())
         #expect(f.tree().rows[b]?.parentID == nil)
         #expect(f.tree(infer: true).rows[b]?.parentID == a)
+        #expect(Array(f.tree(infer: true).visibleIndices(collapsed: [a])) == [0, 2, 3, 4])
         #expect(f.tree(infer: true).rows[c]?.parentID == nil)
         #expect(f.tree().rows[c]?.parentID == nil)
         #expect(f.tree().rows[d]?.parentID == nil)
@@ -67,10 +72,51 @@ struct TabTreeTests {
         let root = f.add()
         var last = root
         for _ in 1..<5000 { last = f.add(last) }
-        let tree = f.tree([root])
+        let tree = f.tree()
         #expect(tree.rows[root]?.descendantCount == 4999)
         #expect(tree.rows[last]?.depth == 4999)
-        #expect(tree.rows[last]?.isVisible == false)
+        #expect(Array(tree.visibleIndices(collapsed: [root])) == [0])
+    }
+
+    @Test @MainActor func cacheFollowsStructureOnly() {
+        let table = ItemTable()
+        var f = Fixture(), other = Fixture()
+        let a = f.add(), b = f.add(a)
+        _ = other.add()
+        for list in [f, other] {
+            table[list.list.id] = list.list
+            for (id, item) in list.items { table[id] = item }
+            _ = table.treeIndex(in: list.list.id)
+        }
+        #expect(table.treeBuildCount == 2)
+        table[b]?.title = "New title"
+        #expect(table.treeIndex(in: f.list.id)?.rows[b]?.parentID == a)
+        #expect(table.treeBuildCount == 2)
+        var data = f.items[b]!.tab!
+        data.treeParentID = nil
+        table[b]?.data = .tab(data)
+        #expect(table.treeIndex(in: f.list.id)?.rows[a]?.descendantCount == 0)
+        _ = table.treeIndex(in: other.list.id)
+        #expect(table.treeBuildCount == 3)
+        table[f.list.id]?.children.reverse()
+        #expect(table.treeIndex(in: f.list.id)?.order == [b, a])
+        #expect(table.treeBuildCount == 4)
+    }
+
+    @Test @MainActor func inferredEdgesReuseNormalizedIndex() {
+        let table = ItemTable()
+        var f = Fixture()
+        let a = f.add(), b = f.add(referrer: a)
+        table[f.list.id] = f.list
+        for (id, item) in f.items { table[id] = item }
+        _ = table.takeChangedLists()
+        var invalid = Set<UUID>()
+        table.repairTree(in: f.list.id, eligible: true, infer: true, invalid: &invalid)
+        #expect(table[b]?.tab?.treeParentID == a)
+        #expect(table.treeIndex(in: f.list.id)?.rows[b]?.parentID == a)
+        #expect(table.treeBuildCount == 1)
+        #expect(table.takeChangedLists().isEmpty)
+        #expect(invalid == [b])
     }
 
     @Test func coding() throws {

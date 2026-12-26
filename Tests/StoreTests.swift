@@ -433,6 +433,9 @@ enum StoreTests {
         expect(store.selectedTabID(window: w) == a, "folding an active descendant selects its root")
         expect(store.treeCloseTargets([a, c], window: w) == [a, b, c], "folded branch closes once")
         expect(store.treeCloseTargets([a], window: second.id) == [a], "another window stays expanded")
+        expect(store.shownTabs(under: space.todayContainerID, window: w) == [a], "shown rows skip folded descendants")
+        expect(store.shortcutTabs(in: space.id, window: w) == [a], "shortcuts skip folded descendants")
+        expect(store.shortcutTabs(in: space.id, window: second.id) == [a, b, c], "shortcuts use this window's folds")
         store.selectTab(c, window: w)
         expect(!store.window(w).collapsedTreeTabs.contains(a), "selection reveals the ancestor chain")
         store.archiveTab(b, reason: .manual)
@@ -441,7 +444,11 @@ enum StoreTests {
         expect(store.item(c)?.tab?.treeParentID == b, "undo reverses the promotion")
         store.toggleTreeBranch(a, window: w)
         store.keepClosedPicks([a, b, c], front: a)
-        for id in [b, c, a] { store.archiveTab(id, reason: .manual) }
+        let beforeClose = store.revision
+        store.batchTreeCloses([a, b, c]) {
+            for id in [b, c, a] { store.archiveTab(id, reason: .manual) }
+        }
+        expect(store.revision == beforeClose + 1, "branch close posts one change")
         _ = store.reopenLastClosed(in: w)
         expect(store.treeCloseTargets([a], window: w) == [a, b, c], "one undo restores the collapsed branch")
         store.moveTreeBranches([b], to: .detach, window: w)
@@ -459,7 +466,7 @@ enum StoreTests {
         expect(group != nil && inside?.parent == group, "manual Today groups have their own trees")
         let child = store.createTab(url: "https://example.com/group", in: space.id, parent: group,
                                     index: inside?.index, window: w, treeParent: a)
-        expect(store.treeForTab(a, window: w)?.rows[child.id]?.depth == 1, "group header is outside the tab depth")
+        expect(store.treeForTab(a)?.rows[child.id]?.depth == 1, "group header is outside the tab depth")
         guard let group else { return }
         store.setExpanded(group, false, window: w)
         expect(store.selectedTabID(window: w) == child.id, "closing a group leaves its active page selected")

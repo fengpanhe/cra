@@ -29,12 +29,53 @@ public final class ItemTable {
     @ObservationIgnored public private(set) var emptyTabGroupIDs: Set<UUID> = []
 
     // Title, favicon and activity writes leave the tree index reusable.
-    @ObservationIgnored public private(set) var treeRevision = 0
+    @ObservationIgnored private var treeIndexes: [UUID: TabTreeIndex] = [:]
+    @ObservationIgnored private(set) var treeBuildCount = 0
     @ObservationIgnored public private(set) var treeChildren: [UUID: Set<UUID>] = [:]
     @ObservationIgnored private var changedLists: Set<UUID> = []
 
+    /// For structural walks such as Tidy eligibility. A tab changing kind or
+    /// parent invalidates its parent signal. A title or activity change does not.
+    public func isTab(_ id: UUID) -> Bool {
+        if let item = storage[id], item.isTab, let parent = item.parentID {
+            observe(parent)
+            return true
+        }
+        return self[id]?.isTab == true
+    }
+
+    /// A caller depends on the container signal, never on every tab title in it.
+    public func treeIndex(in id: UUID, infer: Bool = false) -> TabTreeIndex? {
+        observe(id)
+        guard let list = storage[id] else { return nil }
+        if !infer, let cached = treeIndexes[id] { return cached }
+        treeBuildCount &+= 1
+        let index = TabTreeIndex(list, infer: infer) { storage[$0] }
+        if !infer { treeIndexes[id] = index }
+        return index
+    }
+
+    /// Normalize only the edges of this container. Writing a corrected parent
+    /// invalidates the cache, but the index already describes those exact edges.
+    public func repairTree(in id: UUID, eligible: Bool, infer: Bool, invalid: inout Set<UUID>) {
+        guard let list = storage[id], !list.isTab else { return }
+        let tree = eligible ? treeIndex(in: id, infer: infer) : nil
+        for child in list.children {
+            guard var entry = storage[child], entry.parentID == id, var tab = entry.tab else { continue }
+            let row = tree?.rows[child]
+            if tab.treeParentID != row?.parentID {
+                tab.treeParentID = row?.parentID
+                entry.data = .tab(tab)
+                self[child] = entry
+            }
+            if (row?.descendantCount ?? 0) == 0 { invalid.insert(child) }
+        }
+        treeIndexes[id] = tree
+        changedLists.remove(id)
+    }
+
     public func takeChangedLists() -> Set<UUID> {
-        defer { changedLists.removeAll(keepingCapacity: true) }
+        defer { changedLists = [] }
         return changedLists
     }
 
@@ -49,12 +90,18 @@ public final class ItemTable {
             let old = storage[id]
             guard old != newValue else { return }
             if old?.children != newValue?.children || old?.parentID != newValue?.parentID ||
-                old?.tab?.treeParentID != newValue?.tab?.treeParentID || old?.isTab != newValue?.isTab ||
-                old?.isTabGroup != newValue?.isTabGroup {
-                treeRevision &+= 1
+                old?.isTabGroup != newValue?.isTabGroup || old?.isFolder != newValue?.isFolder ||
+                old?.isLiveFolder != newValue?.isLiveFolder {
+                treeIndexes[id] = nil
                 if old?.isTab != true || newValue?.isTab != true { changedLists.insert(id) }
-                if let p = old?.parentID { changedLists.insert(p) }
-                if let p = newValue?.parentID { changedLists.insert(p) }
+            }
+            if old?.parentID != newValue?.parentID || old?.isTab != newValue?.isTab ||
+                old?.tab?.treeParentID != newValue?.tab?.treeParentID {
+                for parent in Set([old?.parentID, newValue?.parentID].compactMap({ $0 })) {
+                    treeIndexes[parent] = nil
+                    changedLists.insert(parent)
+                    signals[parent]?.version &+= 1
+                }
             }
             if old?.tab?.treeParentID != newValue?.tab?.treeParentID {
                 if let p = old?.tab?.treeParentID {

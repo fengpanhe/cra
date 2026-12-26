@@ -7,6 +7,24 @@ struct SidebarFolderCardsTests {
     typealias Cards = SidebarFolderCards
     let pad = SidebarFolderCards.pad
 
+    @Test func tabBranchTransfersCardPadding() {
+        for depth in [0, 2] {
+            for trailing in [[Int](), [depth]] {
+                let prefix = Array(0...depth)
+                let depths = prefix + trailing + [0, 1]
+                let open = Array(repeating: true, count: depth) + Array(repeating: false, count: trailing.count + 1) + [true, false]
+                let original = Cards.plan(depths: depths, open: open)
+                var edited = original
+                edited.replaceTabChildren(after: depth, removing: 0, inserting: 2)
+                let expanded = Cards.plan(depths: prefix + [depth, depth] + trailing + [0, 1],
+                                          open: Array(open.prefix(depth + 1)) + [false, false] + Array(open.dropFirst(depth + 1)))
+                #expect(edited == expanded)
+                edited.replaceTabChildren(after: depth, removing: 2, inserting: 0)
+                #expect(edited == original)
+            }
+        }
+    }
+
     /// An open folder's card holds its header and its tabs, and ends at the next row at its own depth.
     @Test(.bug("https://github.com/crabrowser/cra/issues/971"))
     func anOpenFolderAndItsTabsAreOneCard() {

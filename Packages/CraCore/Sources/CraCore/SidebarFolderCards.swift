@@ -48,6 +48,24 @@ public enum SidebarFolderCards {
         public var below: [CGFloat] = []
         public var inset: [CGFloat] = []
 
+        /// Replace a tab's visible descendants. All have the tab's own folder depth.
+        /// A card ending on the last child now ends on the new last row instead.
+        public mutating func replaceTabChildren(after root: Int, removing: Int, inserting: Int) {
+            guard !inset.isEmpty, removing != inserting else { return }
+            let range = (root + 1)..<(root + 1 + removing)
+            let padding = below[root + removing]
+            let offset = inset[root]
+            above.replaceSubrange(range, with: repeatElement(CGFloat.zero, count: inserting))
+            below[root] = 0
+            below.replaceSubrange(range, with: repeatElement(CGFloat.zero, count: inserting))
+            below[root + inserting] = padding
+            inset.replaceSubrange(range, with: repeatElement(offset, count: inserting))
+            for i in cards.indices {
+                if cards[i].first > root { cards[i].first += inserting - removing }
+                if cards[i].last >= root { cards[i].last += inserting - removing }
+            }
+        }
+
         public init(cards: [Card] = [], above: [CGFloat] = [], below: [CGFloat] = [], inset: [CGFloat] = []) {
             self.cards = cards; self.above = above; self.below = below; self.inset = inset
         }
@@ -100,10 +118,14 @@ public enum SidebarFolderCards {
     /// level in, and a little inside on the right (a 2x capture, 3 Dec 2026).
     public static func frame(of card: Card, rows: [CGRect], area: CGRect, indent: CGFloat) -> CGRect {
         guard rows.indices.contains(card.first), rows.indices.contains(card.last) else { return .zero }
+        return frame(of: card, first: rows[card.first], last: rows[card.last], area: area, indent: indent)
+    }
+
+    public static func frame(of card: Card, first: CGRect, last: CGRect, area: CGRect, indent: CGFloat) -> CGRect {
         let left = CGFloat(card.level) * (pad + indent)
         let right = CGFloat(card.level) * pad
-        let top = rows[card.first].minY - pad
-        let bottom = rows[card.last].maxY + CGFloat(card.bottomPads) * pad
+        let top = first.minY - pad
+        let bottom = last.maxY + CGFloat(card.bottomPads) * pad
         return CGRect(x: area.minX + left, y: top, width: max(0, area.width - left - right), height: max(0, bottom - top))
     }
 }

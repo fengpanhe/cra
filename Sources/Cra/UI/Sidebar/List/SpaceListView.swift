@@ -214,6 +214,14 @@ final class SpaceListView: NSView, NSDraggingSource {
     /// The jump button's click is scrolling the open tab in (#1747).
     private var jumpScrolling = false
     private let observation = ObservationGate()
+    private let treeObservation = ObservationGate()
+    private struct TreeState {
+        var collapsed: Set<UUID> = []
+        var selected: UUID?
+        var drop: SidebarListDrop?
+    }
+    private var treeState = TreeState()
+    private var treePositions: [UUID: Int] = [:]
     private var synced = false
     /// Changes while hidden or paged offscreen defer rebuilds until this list comes into sight.
     private var stale = false
@@ -680,11 +688,13 @@ final class SpaceListView: NSView, NSDraggingSource {
         observation.schedule { [weak self] in self?.sync() }
     }
 
-    private func sync() {
+    private func sync(folding: Bool = false) {
         guard shouldSyncNow else { stale = true; return }
         stale = false
         if staleDensity { redrawAtDensity() }
         let t0 = DispatchTime.now().uptimeNanoseconds
+        let previousFolds = treeState.collapsed
+        treeState = store.settings.treeTabsEnabled ? observeTreeState() : TreeState()
         let built = observation.track({ build() }) { [weak self] in
             guard let self else { return }
             if self.shouldSyncNow {
@@ -694,7 +704,7 @@ final class SpaceListView: NSView, NSDraggingSource {
             }
         }
         let t1 = DispatchTime.now().uptimeNanoseconds
-        if let built { apply(built) }
+        if let built { apply(built, folding: folding || previousFolds != treeState.collapsed) }
         let t2 = DispatchTime.now().uptimeNanoseconds
         Self.stats.add(rows: built?.rows.count ?? 0, build: Double(t1 - t0) / 1e6, apply: Double(t2 - t1) / 1e6, models: Self.modelsBuilt)
         Self.modelsBuilt = 0
@@ -765,7 +775,8 @@ final class SpaceListView: NSView, NSDraggingSource {
         guard let space = store.space(spaceID) else { return nil }
         let palette = ui.shownPalette(of: space, onCard: !showsNewTab)
         let window = ui.windowID
-        let drop = ui.listDrop
+        let treesEnabled = store.settings.treeTabsEnabled
+        let drop = treesEnabled ? treeState.drop : ui.listDrop
         let picks = ui.multiSelection
         let renaming = ui.renamingID
         let focusID = ui.keyboardFocusID
@@ -853,8 +864,25 @@ final class SpaceListView: NSView, NSDraggingSource {
         }
 
         let treeIndent = CGFloat(store.settings.treeTabIndent)
-        let treesEnabled = store.settings.treeTabsEnabled
-        var trees: [UUID: TabTreeIndex] = [:]
+        // Structural observation stops at the container. Only instantiated tree rows
+        // subscribe to the individual tabs' changing titles and other page details.
+        func addChildren(_ ids: [UUID], depth: Int, pinned: Bool, parent: UUID) {
+            if treesEnabled, !pinned, let tree = store.treeIndex(in: parent) {
+                for index in tree.visibleIndices(collapsed: treeState.collapsed) {
+                    let id = tree.order[index]
+                    if let node = tree.displayedRow(id, collapsed: treeState.collapsed) {
+                        out.append(Self.treeRow(node, depth: depth, parent: parent, selected: openTab, decor: decor(id)))
+                    } else if let child = store.item(id) {
+                        add(child, depth: depth, pinned: false, parent: parent, index: index)
+                    }
+                }
+            } else {
+                for (index, child) in SidebarChildOrder.listed(ids, lookup: store.item) {
+                    add(child, depth: depth, pinned: pinned, parent: parent, index: index)
+                }
+            }
+        }
+
         func add(_ item: SidebarItem, depth: Int, pinned: Bool, parent: UUID, index: Int, peeked: Bool = false) {
             var row = Row(key: .item(item.id), kind: .newTab, decor: decor(item.id), itemID: item.id, parent: parent, index: index, depth: depth)
             if item.isTabGroup {
@@ -872,9 +900,7 @@ final class SpaceListView: NSView, NSDraggingSource {
                 out.append(row)
                 let inner = TabGroupCards.childDepth(tabGroup: true, depth: depth, cards: cards)
                 guard expanded else { return addPeeked(peeked, under: item.id, depth: inner, pinned: pinned) }
-                for (index, c) in SidebarChildOrder.listed(item.children, lookup: store.item) {
-                    add(c, depth: inner, pinned: pinned, parent: item.id, index: index)
-                }
+                addChildren(item.children, depth: inner, pinned: pinned, parent: item.id)
             } else if item.isFolder {
                 let expanded = store.isExpanded(item.id, window: ui.windowID)
                 let peeked = expanded ? [] : peekedOrLoaded(in: item.id)
@@ -888,19 +914,12 @@ final class SpaceListView: NSView, NSDraggingSource {
                 row.folderTabCount = expanded ? 0 : store.tabCount(under: item.id)
                 out.append(row)
                 guard expanded else { return addPeeked(peeked, under: item.id, depth: depth + 1, pinned: pinned) }
-                for (index, c) in SidebarChildOrder.listed(item.children, lookup: store.item) {
-                    add(c, depth: depth + 1, pinned: pinned, parent: item.id, index: index)
-                }
+                addChildren(item.children, depth: depth + 1, pinned: pinned, parent: item.id)
                 if item.isLiveFolder, let m = Self.liveStatus(item, hasTabs: store.hasTabs(under: item.id)) {
                     out.append(Row(key: .liveStatus(item.id), content: .liveStatus(LiveStatusModel(text: m.text, url: m.url, depth: depth + 1)),
                                    depth: depth + 1))
                 }
             } else if item.tab != nil {
-                if treesEnabled && !pinned && !peeked {
-                    if trees[parent] == nil { trees[parent] = store.treeIndex(in: parent, window: window) }
-                    row.tree = trees[parent]?.rows[item.id]
-                    if row.tree?.isVisible == false { return }
-                }
                 row.kind = .tab
                 row.pinned = pinned
                 row.peeked = peeked
@@ -1040,7 +1059,7 @@ final class SpaceListView: NSView, NSDraggingSource {
         }
         let pinnedCount = out.count
         let todayKids = store.item(space.todayContainerID)?.children ?? []
-        out.reserveCapacity(out.count + todayKids.count + 4)
+        out.reserveCapacity(out.count + (treeState.collapsed.isEmpty ? todayKids.count : min(128, todayKids.count)) + 4)
         let tidy: DividerTidy = blank ? .none : store.tidyingSpaces.contains(spaceID) ? .running
             : TidyTabsService.shared.offers(spaceID, store: store) ? .offered : .none
         out.append(Row(key: .divider, content: .divider(hasToday: !todayKids.isEmpty && !blank, tidy: tidy, trees: treesEnabled)))
@@ -1054,9 +1073,7 @@ final class SpaceListView: NSView, NSDraggingSource {
         // Where Today's first tab goes, and Pinned's at the top: an empty Today opens Dia's gap there, and an empty
         // Pinned's Drop to Pin box takes the drop with no gap (SidebarDragGap.Place.box).
         let starts = [space.pinnedContainerID: 0, space.todayContainerID: out.count]
-        for (index, item) in SidebarChildOrder.listed(todayKids, lookup: store.item) {
-            add(item, depth: 0, pinned: false, parent: space.todayContainerID, index: index)
-        }
+        addChildren(todayKids, depth: 0, pinned: false, parent: space.todayContainerID)
         if !atTop && showsNewTab { out.append(Row(key: .newTab, content: newTab)) }
         return Built(rows: out, pinnedCount: pinnedCount, palette: palette,
                      highlightPinned: section == .pinned && !pinnedItems.isEmpty, highlightToday: section == .today,
@@ -1153,7 +1170,116 @@ final class SpaceListView: NSView, NSDraggingSource {
         return false
     }
 
-    private func apply(_ b: Built) {
+    // MARK: Tree presentation
+
+    private static func treeRow(_ node: TabTreeIndex.Row, depth: Int, parent: UUID, selected: UUID?,
+                                decor: DropDecor = DropDecor()) -> Row {
+        var row = Row(key: .item(node.id), kind: .tab, decor: decor, itemID: node.id, parent: parent,
+                      index: node.subtreeRange.lowerBound, depth: depth)
+        row.tree = node
+        row.selected = node.id == selected
+        return row
+    }
+
+    /// Keep transient window and pointer changes out of the structural build's observation.
+    private func observeTreeState() -> TreeState {
+        treeObservation.track({
+            let w = store.treeWindowState(ui.windowID)
+            return TreeState(collapsed: w.collapsedTreeTabs, selected: store.openTabID(window: w.id), drop: ui.listDrop)
+        }) { [weak self] in self?.treeStateChanged() }
+    }
+
+    private func treeStateChanged() {
+        guard shouldSyncNow else { stale = true; return }
+        guard synced, !stale, store.settings.treeTabsEnabled, !inLayout, !staleDensity,
+              rowsWidth == laidOutWidth, restRows == nil else { return sync() }
+        let old = treeState
+        let next = observeTreeState()
+        treeState = next
+        if old.drop != next.drop {
+            guard old.selected == next.selected, old.collapsed == next.collapsed,
+                  let before = old.drop, let after = next.drop, before.draggedID == after.draggedID,
+                  before.treeDrop != nil, after.treeDrop != nil,
+                  before.rowAbove == after.rowAbove, before.rowBelow == after.rowBelow else { return sync() }
+            // The lifted tabs and geometry haven't changed. Only the two drop targets
+            // and the insertion line can differ.
+            for drop in [before, after] {
+                guard case .into(let id)? = drop.target, let i = treePositions[id] else { continue }
+                let lit = after.target == .into(id)
+                rows[i].decor.springLit = lit
+                rows[i].decor.badge = lit ? .init(symbol: "arrow.turn.down.right", label: L10n.tr("Make Child Tab")) : nil
+                views[.item(id)]?.applyDecor(rows[i].decor, animated: true)
+            }
+            dropLineSpec = after.line
+            updateDropChrome()
+            return
+        }
+        let changes: Set<UUID> = old.collapsed == next.collapsed ? [] : old.collapsed.symmetricDifference(next.collapsed)
+        let roots = changes.filter { treePositions[$0] != nil }
+        guard !roots.isEmpty || old.selected != next.selected else { return }
+        guard next.drop == nil, roots.count <= 1 else { return sync(folding: !roots.isEmpty) }
+        if old.selected != next.selected {
+            // A split, pinned row, or a change of space also affects other sidebar decorations.
+            guard let previous = old.selected, let current = next.selected,
+                  let from = treePositions[previous], let to = treePositions[current] else { return sync(folding: !roots.isEmpty) }
+            rows[from].selected = false
+            rows[to].selected = true
+            if roots.isEmpty {
+                for i in [from, to] {
+                    if let view = views[rows[i].key] { configure(view, content(of: rows[i])) }
+                }
+                settleGlowSpill(motion: nil)
+                glideSelection(motion: nil, glow: store.settings.selectedTabGlow)
+                revealActiveRow()
+                updateJumpPill(animated: true)
+                return
+            }
+        }
+        if let root = roots.first, !spliceTree(root) { sync(folding: true) }
+    }
+
+    /// A tab subtree contains only ordinary rows at a single folder depth. Its
+    /// trailing card padding transfers to the new last row, leaving a constant
+    /// vertical translation for the suffix. Never remeasure the unaffected prefix.
+    private func spliceTree(_ id: UUID) -> Bool {
+        guard let i = treePositions[id], let parent = rows[i].parent,
+              let tree = store.treeIndex(in: parent),
+              let node = tree.displayedRow(id, collapsed: treeState.collapsed),
+              rows[i].tree?.subtreeRange == node.subtreeRange, node.descendantCount > 0 else { return false }
+        let previous = Array(rows[nearRows.clamped(to: rows.indices)])
+        let range = node.subtreeRange
+        var end = i + 1
+        while end < rows.count, rows[end].parent == parent, rows[end].tree != nil, range.contains(rows[end].index) {
+            end += 1
+        }
+        let removing = (i + 1)..<end
+        var inserted: [Row] = []
+        let pitch = CraMetrics.rowHeight + CraMetrics.rowSpacing
+        if !node.isCollapsed {
+            let children = (range.lowerBound + 1)..<range.upperBound
+            for index in tree.visibleIndices(in: children, collapsed: treeState.collapsed) {
+                guard let child = tree.displayedRow(tree.order[index], collapsed: treeState.collapsed) else { return false }
+                var row = Self.treeRow(child, depth: rows[i].depth, parent: parent, selected: treeState.selected)
+                row.frame = rows[i].frame.offsetBy(dx: 0, dy: CGFloat(inserted.count + 1) * pitch)
+                inserted.append(row)
+            }
+        }
+        for j in removing { if let key = rows[j].itemID { treePositions[key] = nil } }
+        rows[i].tree = node
+        rows.replaceSubrange(removing, with: inserted)
+        cardPlan.replaceTabChildren(after: i, removing: removing.count, inserting: inserted.count)
+        let delta = CGFloat(inserted.count - removing.count) * pitch
+        for j in (i + 1)..<rows.count {
+            if j > i + inserted.count { rows[j].frame.origin.y += delta }
+            if let key = rows[j].tree?.id { treePositions[key] = j }
+        }
+        finishLayout(bottom: contentBottom + delta)
+        reconcile(previous, wasSynced: true, recolor: false, hadGap: false, landed: [],
+                  glow: store.settings.selectedTabGlow, folding: true)
+        return true
+    }
+
+    private func apply(_ b: Built, folding: Bool) {
         let wasSynced = synced
         palette = b.palette
         (scrollView.verticalScroller as? SidebarScroller)?.isDarkTheme = b.palette.isDark
@@ -1161,10 +1287,8 @@ final class SpaceListView: NSView, NSDraggingSource {
         let recolor = newColors != colors
         colors = newColors
         // Only rows near the screen have views, so only theirs are compared, decorated and placed (#618).
-        let previousRows = rows[nearRows.clamped(to: rows.indices)]
-        let oldRows = Dictionary(previousRows.map { row in
-            (row.key, (frame: row.frame, folderExpanded: row.kind == .folder ? row.expanded : nil))
-        }, uniquingKeysWith: { first, _ in first })
+        let previousRows = Array(rows[nearRows.clamped(to: rows.indices)])
+        treePositions.removeAll(keepingCapacity: true)
         rows = b.rows
         model = b.model
         pinnedCount = b.pinnedCount
@@ -1182,7 +1306,19 @@ final class SpaceListView: NSView, NSDraggingSource {
         moveFloating()
         // Let go, a lifted row shows at once where its gap was, as Dia's dropped row does.
         let landed = wasLifted.subtracting(liftedKeys)
+        if store.settings.treeTabsEnabled {
+            for i in rows.indices.dropFirst(pinnedCount) {
+                if let node = rows[i].tree { treePositions[node.id] = i }
+            }
+        }
+        reconcile(previousRows, wasSynced: wasSynced, recolor: recolor, hadGap: hadGap, landed: landed, glow: b.glow, folding: folding)
+    }
 
+    private func reconcile(_ previousRows: [Row], wasSynced: Bool, recolor: Bool, hadGap: Bool,
+                           landed: Set<RowKey>, glow: SelectedTabGlow, folding: Bool = false) {
+        let oldRows = Dictionary(previousRows.map { row in
+            (row.key, (frame: row.frame, folderExpanded: row.kind == .folder ? row.expanded : nil))
+        }, uniquingKeysWith: { first, _ in first })
         var fresh: [SidebarRowView] = []
         var keep = Set<RowKey>()
         let range = wantedRange()
@@ -1194,8 +1330,9 @@ final class SpaceListView: NSView, NSDraggingSource {
         }
         let folderExpanded = toggledFolders.first?.expanded
         let motion: SidebarRowMotion? = if wasSynced && window != nil && ui.spaceSwipe == 0
-            && (folderExpanded == nil || !ReduceMotion.isOn) {
-            SidebarListMetrics.motion(slide: hadGap || restRows != nil, folderExpanded: folderExpanded)
+            && ((!folding && folderExpanded == nil) || !ReduceMotion.isOn) {
+            folding ? SidebarRowMotion(duration: 0.18, timing: SidebarListMetrics.gapTiming)
+                : SidebarListMetrics.motion(slide: hadGap || restRows != nil, folderExpanded: folderExpanded)
         } else {
             nil
         }
@@ -1261,7 +1398,7 @@ final class SpaceListView: NSView, NSDraggingSource {
         refreshHover()
         TabHoverCardController.shared.refresh(in: self)
         scrollToRenaming()
-        if wasSynced { glideSelection(motion: layoutMotion, glow: b.glow) }
+        if wasSynced { glideSelection(motion: layoutMotion, glow: glow) }
         if wasSynced { revealActiveRow() } else { lastActive = activeRowKey() }
         // Rows that came or left can hide or show the last one without a scroll or a layout (#2839).
         updateHairlines(animated: wasSynced)
@@ -1312,7 +1449,18 @@ final class SpaceListView: NSView, NSDraggingSource {
 
     private func configure(_ v: SidebarRowView, _ c: Content, folderMotion: SidebarRowMotion? = nil) {
         switch c {
-        case .tab(let m): (v as? TabRowView)?.apply(m)
+        case .tab(let m):
+            guard let tab = v as? TabRowView else { return }
+            if m.tree != nil {
+                let id = m.id
+                tab.treeItemObservation.track({ store.items.observe(id) }) { [weak self, weak tab] in
+                    guard let self, let tab, self.views[.item(id)] === tab else { return }
+                    guard shouldSyncNow else { stale = true; return }
+                    guard let i = treePositions[id], rows.indices.contains(i), let next = model(rows[i]) else { return }
+                    configure(tab, next)
+                }
+            }
+            tab.apply(m)
         case .folder(let m): (v as? FolderRowView)?.apply(m, motion: folderMotion)
         case .split(let m): (v as? SplitRowView)?.apply(m)
         case .liveStatus(let m): (v as? LiveStatusRowView)?.apply(m)
@@ -1470,6 +1618,12 @@ final class SpaceListView: NSView, NSDraggingSource {
             y += h
             if carded { y += cardPlan.below[i] }
         }
+        finishLayout(bottom: y)
+    }
+
+    private func finishLayout(bottom y: CGFloat) {
+        let width = rowsWidth
+        let inner = max(0, width - 2 * CraMetrics.rowInset)
         let todayTop = rows.indices.contains(pinnedCount) ? rows[pinnedCount].frame.maxY : y
         todayFrame = NSRect(x: CraMetrics.rowInset, y: todayTop, width: inner, height: max(0, y - todayTop))
         contentBottom = y
@@ -1577,10 +1731,9 @@ final class SpaceListView: NSView, NSDraggingSource {
     /// rows, and a card comes and goes with its folder opening and closing.
     private func updateFolderCards(motion: SidebarRowMotion?, recolor: Bool, landed: Set<RowKey> = []) {
         let area = NSRect(x: CraMetrics.rowInset, y: 0, width: max(0, rowsWidth - 2 * CraMetrics.rowInset), height: 0)
-        let frames = rows.map(\.frame)
         var wanted: [RowKey: (CGRect, SidebarFolderCards.Card)] = [:]
-        for card in cardPlan.cards where rows.indices.contains(card.first) {
-            wanted[rows[card.first].key] = (SidebarFolderCards.frame(of: card, rows: frames, area: area, indent: CraMetrics.indent), card)
+        for card in cardPlan.cards where rows.indices.contains(card.first) && rows.indices.contains(card.last) {
+            wanted[rows[card.first].key] = (SidebarFolderCards.frame(of: card, first: rows[card.first].frame, last: rows[card.last].frame, area: area, indent: CraMetrics.indent), card)
         }
         CATransaction.begin()
         if let motion {
@@ -1957,6 +2110,9 @@ final class SpaceListView: NSView, NSDraggingSource {
     /// The selected tab's row (a split row when the tab is in one) and the item IDs whose
     /// favicons stand for it. A tab in a closed folder has no row: the folder stands in for it.
     private func selectedRow() -> (row: Row, tabs: [UUID])? {
+        if let id = treeState.selected, let i = treePositions[id], rows.indices.contains(i), rows[i].selected {
+            return (rows[i], [id])
+        }
         for row in rows where row.selected {
             guard let id = row.itemID else { continue }
             if row.kind == .tab { return (row, [id]) }
@@ -2740,6 +2896,9 @@ final class SpaceListView: NSView, NSDraggingSource {
             if case .newTab(true, _)? = row.eager { return true }
             return false
         }) { return .newTab }
+        if let id = treeState.selected, let i = treePositions[id], rows.indices.contains(i), rows[i].selected {
+            return .item(id)
+        }
         return rows.first { $0.selected && ($0.kind == .tab || $0.kind == .split) }?.key
     }
 
@@ -3576,10 +3735,23 @@ final class SpaceListView: NSView, NSDraggingSource {
         return row == nil ? .disabled : .enabled
     }
 
+    /// Frames are ordered by vertical position, including the drag's at-rest rows.
+    private func hitIndex(at y: CGFloat, margin: CGFloat = 0) -> Int? {
+        let hit = hitRows
+        var low = 0, high = hit.count
+        while low < high {
+            let mid = (low + high) / 2
+            if hit[mid].frame.maxY + margin <= y { low = mid + 1 } else { high = mid }
+        }
+        guard low < hit.count, y >= hit[low].frame.minY - margin else { return nil }
+        return low
+    }
+
     /// The row at `p` that a rest opens; nil for every other place.
     private func springRow(at p: CGPoint, _ info: NSDraggingInfo) -> UUID? {
-        guard let row = hitRows.first(where: { $0.itemID != nil && p.y >= $0.frame.minY && p.y < $0.frame.maxY }),
-              let id = row.itemID, let item = store.item(id) else { return nil }
+        guard let index = hitIndex(at: p.y) else { return nil }
+        let row = hitRows[index]
+        guard let id = row.itemID, let item = store.item(id) else { return nil }
         let sidebarItem = info.draggingPasteboard.availableType(from: [.craSidebarItem]) != nil
         let kind: SidebarSpring.Row
         if item.isFolder {
@@ -3768,26 +3940,43 @@ final class SpaceListView: NSView, NSDraggingSource {
         var overOwn = false
         defer { if id != SidebarListDrop.link { _ = splitHold.over(holding, at: now) } }
 
-        if let r = firstItem(where: { p.y >= $0.frame.minY - half && p.y < $0.frame.maxY + half }),
-           let rid = r.itemID, let parent = r.parent, let item = store.item(rid) {
-            let f = (p.y - r.frame.minY) / max(1, r.frame.height)
-            let middle = (0.25..<0.75).contains(f)
-            if !standardTreeDrag, isTab, let targetRow = r.tree,
-               let tree = store.treeIndex(in: parent, window: ui.windowID),
+        // Within a tree, locate the row and the end of its branch without
+        // allocating a filtered copy of every row on every pointer update.
+        if !standardTreeDrag, isTab, store.settings.treeTabsEnabled {
+            let hit = hitRows
+            if let low = hitIndex(at: p.y, margin: half),
+               let targetRow = hit[low].tree, let parent = hit[low].parent,
+               let tree = store.treeIndex(in: parent),
                group.allSatisfy({ tree.rows[$0] != nil }) {
+                let r = hit[low], rid = targetRow.id
+                let f = (p.y - r.frame.minY) / max(1, r.frame.height)
+                let middle = (0.25..<0.75).contains(f)
                 let operation: TabTreeDrop = middle ? .child(rid) : f < 0.25 ? .before(rid) : .after(rid)
                 guard group.allSatisfy({ TabTreePlacement.destination(operation, source: $0, tree: tree) != nil })
                 else { return SidebarListDrop(draggedID: id) }
                 if middle { return SidebarListDrop(draggedID: id, target: .into(rid), treeDrop: operation) }
                 let before = f < 0.25
                 let index = before ? r.index : targetRow.subtreeRange.upperBound
-                let end = items.last { row in row.parent == parent && targetRow.subtreeRange.contains(row.index) }
-                let y = before ? r.frame.minY - half : (end ?? r).frame.maxY + half
+                // A branch is contiguous even when some of its descendants are folded.
+                var end = low + 1, high = hit.count
+                while !before && end < high {
+                    let mid = (end + high) / 2
+                    if hit[mid].parent == parent && targetRow.subtreeRange.contains(hit[mid].index) {
+                        end = mid + 1
+                    } else { high = mid }
+                }
+                let y = before ? r.frame.minY - half : hit[end - 1].frame.maxY + half
                 let lead = CraMetrics.rowLeading + CGFloat(r.depth) * CraMetrics.indent
                     + min(CGFloat(targetRow.depth * store.settings.treeTabIndent), max(0, r.frame.width - 180))
                 return SidebarListDrop(draggedID: id, target: .insert(parent: parent, index: index), treeDrop: operation,
                                        line: .init(y: y, minX: r.frame.minX + lead, maxX: r.frame.maxX - SidebarListMetrics.dropTrail))
             }
+        }
+
+        if let r = firstItem(where: { p.y >= $0.frame.minY - half && p.y < $0.frame.maxY + half }),
+           let rid = r.itemID, let parent = r.parent, let item = store.item(rid) {
+            let f = (p.y - r.frame.minY) / max(1, r.frame.height)
+            let middle = (0.25..<0.75).contains(f)
             let before = SidebarListDrop.Target.insert(parent: parent, index: r.index)
             let after = SidebarListDrop.Target.insert(parent: parent, index: r.index + 1)
             // Inside a dragged folder too, a picked one's as well (#1972).
@@ -3885,7 +4074,7 @@ final class SpaceListView: NSView, NSDraggingSource {
         var drop = SidebarListDrop(draggedID: id, target: target)
         guard case .insert(let parent, let index)? = target else { return drop }
         // Empty space and the edges of split/group rows also move whole branches.
-        if !standardTreeDrag, isTab, let tree = store.treeIndex(in: parent, window: ui.windowID),
+        if !standardTreeDrag, isTab, let tree = store.treeIndex(in: parent),
            group.allSatisfy({ tree.rows[$0] != nil }),
            TabTreePlacement.destination(.root(at: index), source: id, tree: tree) != nil {
             drop.treeDrop = .root(at: index)

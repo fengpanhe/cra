@@ -9,14 +9,14 @@ public struct TabTreeIndex {
         public let depth: Int
         public var subtreeRange: Range<Int>
         public var descendantCount: Int { subtreeRange.count - 1 }
-        public let isCollapsed: Bool
-        public let isVisible: Bool
+        /// Only presentation copies carry a disclosure state. Cached rows are window independent.
+        public fileprivate(set) var isCollapsed = false
     }
 
     public let order: [UUID]
     public private(set) var rows: [UUID: Row] = [:]
 
-    public init(_ container: SidebarItem, collapsed: Set<UUID> = [], infer: Bool = false,
+    public init(_ container: SidebarItem, infer: Bool = false,
                 item: (UUID) -> SidebarItem?) {
         order = container.children
         var path: [UUID] = []
@@ -33,10 +33,31 @@ public struct TabTreeIndex {
                 if let row = rows[last] { rows[last]?.subtreeRange = row.subtreeRange.lowerBound..<i }
             }
             guard tab != nil, rows[id] == nil else { continue }
-            rows[id] = Row(id: id, parentID: parent?.id, depth: depth, subtreeRange: i..<order.count,
-                           isCollapsed: collapsed.contains(id), isVisible: parent.map { $0.isVisible && !$0.isCollapsed } ?? true)
+            rows[id] = Row(id: id, parentID: parent?.id, depth: depth, subtreeRange: i..<order.count)
             path.append(id)
         }
+    }
+
+    /// Emits original child offsets (including folders and splits), so a drop among
+    /// visible rows still addresses the correct slot in the stored list.
+    public func visibleIndices(in range: Range<Int>? = nil, collapsed: Set<UUID>) -> some Sequence<Int> {
+        let bounds = range?.clamped(to: order.indices) ?? order.indices
+        return sequence(state: bounds.lowerBound) { i -> Int? in
+            guard i < bounds.upperBound else { return nil }
+            let current = i
+            i += 1
+            if !collapsed.isEmpty {
+                let id = order[current]
+                if collapsed.contains(id), let row = rows[id] { i = max(i, row.subtreeRange.upperBound) }
+            }
+            return current
+        }
+    }
+
+    public func displayedRow(_ id: UUID, collapsed: Set<UUID>) -> Row? {
+        guard var row = rows[id] else { return nil }
+        row.isCollapsed = row.descendantCount > 0 && collapsed.contains(id)
+        return row
     }
 
     public func branch(of id: UUID) -> ArraySlice<UUID> {

@@ -31,12 +31,14 @@ extension MainWindowController {
         if action == .archive {
             store.keepClosedPicks(ids.flatMap { store.isPinned($0) ? store.paneTabIDs(for: $0) : [$0] }, front: open)
         }
-        for id in ids.filter({ $0 != open }) + ids.filter({ $0 == open }) {
-            if action == .keep || !store.isPinned(id) {
-                closeTab(id, asking: true, commandW: true)
-            } else {
-                // A pinned split goes as one, as it closes as one.
-                for p in store.paneTabIDs(for: id) { store.archiveTab(p, reason: .manual) }
+        store.batchTreeCloses(ids) {
+            for id in ids.filter({ $0 != open }) + ids.filter({ $0 == open }) {
+                if action == .keep || !store.isPinned(id) {
+                    closeTab(id, asking: true, commandW: true)
+                } else {
+                    // A pinned split goes as one, as it closes as one.
+                    for p in store.paneTabIDs(for: id) { store.archiveTab(p, reason: .manual) }
+                }
             }
         }
     }
@@ -342,8 +344,10 @@ extension MainWindowController {
     func closeTreeTabs(_ ids: [UUID]) {
         let open = selectedTabID
         store.keepClosedPicks(ids, front: open)
-        for id in ids.filter({ $0 != open }) + ids.filter({ $0 == open }) {
-            closeTab(id, asking: true)
+        store.batchTreeCloses(ids) {
+            for id in ids.filter({ $0 != open }) + ids.filter({ $0 == open }) {
+                closeTab(id, asking: true)
+            }
         }
         sidebarUI.multiSelection.subtract(ids)
     }

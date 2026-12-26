@@ -25,6 +25,32 @@ struct ItemTableTests {
         #expect(fired.value)
     }
 
+    @Test func structuralReadersIgnorePageUpdates() {
+        let table = ItemTable()
+        var list = SidebarItem.container(.today(spaceID: UUID()))
+        let a = SidebarItem.tab("https://a.test", parent: list.id)
+        let b = SidebarItem.tab("https://b.test", parent: list.id)
+        list.children = [a.id, b.id]
+        table[list.id] = list
+        table[a.id] = a
+        table[b.id] = b
+        let index = Fired(), kind = Fired(), row = Fired()
+        _ = withObservationTracking { table.treeIndex(in: list.id) } onChange: { index.value = true }
+        _ = withObservationTracking { table.isTab(b.id) } onChange: { kind.value = true }
+        _ = withObservationTracking { table[b.id] } onChange: { row.value = true }
+        table[b.id]?.title = "Changed"
+        #expect(row.value && !index.value && !kind.value)
+        var tab = b.tab!
+        tab.treeParentID = a.id
+        table[b.id]?.data = .tab(tab)
+        #expect(index.value)
+        #expect(table.treeIndex(in: list.id)?.rows[b.id]?.depth == 1)
+        let removed = Fired()
+        _ = withObservationTracking { table.isTab(b.id) } onChange: { removed.value = true }
+        table[b.id] = nil
+        #expect(removed.value)
+    }
+
     /// A session's closed tabs each left their counter behind.
     @Test func aRemovedItemsCounterGoesWithIt() {
         let table = ItemTable()
