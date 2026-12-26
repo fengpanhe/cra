@@ -3753,15 +3753,17 @@ final class BrowserManager: NSObject, @preconcurrency CraBrowserDelegate, WebKit
         // With Settings ▸ Links ▸ "Group links you ⌘-click" on, a link opened behind the page goes into a group with
         // the tab it came from (LinkGroupFolder, after Dia). A page's new tab on Safari's engine goes where a Chromium page's
         // goes. The order is CraCore's (LinkTabPlacement.linkTabSlots).
-        var slot = inGroup, grouped = inGroup
+        let tree = inGroup == nil ? source.flatMap { store.treeSlot(from: $0, space: effectiveSourceSpace, window: windowID) } : nil
+        var slot = inGroup ?? tree, grouped = inGroup
         if slot == nil, let source {
             (slot, grouped) = firstLinkTabSlot(from: source, space: effectiveSourceSpace, trying: LinkTabPlacement.linkTabSlots(
                 pagesNewTab: pagesNewTab, background: background, backgroundTabsBelowCurrent: store.settings.backgroundTabsBelowCurrent,
                 standalone: standalone, afterEarlierLinks: afterEarlierLinks, pinnedFolderLinks: store.settings.linksStayInPinnedFolders))
         }
         let tab = store.createTab(url: url, in: sourceSpace, select: !background,
-                                  parent: slot?.parent, index: slot?.index, window: windowID, referrer: source)
-        if background, !standalone, grouped == nil, let source { store.linkOpenedUngrouped(tab.id, from: source) }
+                                  parent: slot?.parent, index: slot?.index, window: windowID, referrer: source,
+                                  treeParent: tree == nil ? nil : source)
+        if background, !standalone, tree == nil, grouped == nil, let source { store.linkOpenedUngrouped(tab.id, from: source) }
         if !standalone {
             beginRedirectRouting(for: tab.id, space: effectiveSourceSpace)
         }
@@ -3862,15 +3864,16 @@ final class BrowserManager: NSObject, @preconcurrency CraBrowserDelegate, WebKit
         // that group (LinkTabPlacement.inTabGroup); with "Open folders on cards" on, from a tab in any group in Today,
         // where new tabs go in that group, its top or its end (LinkTabPlacement.inGroup). The order is CraCore's (LinkTabPlacement.popupSlots).
         var grouped: LinkTabPlacement.Slot?
-        var slot: LinkTabPlacement.Slot?
-        if let source {
+        let tree = source.flatMap { store.treeSlot(from: $0, space: effectiveSourceSpace, window: windowID) }
+        var slot = tree
+        if slot == nil, let source {
             (slot, grouped) = firstLinkTabSlot(from: source, space: effectiveSourceSpace, trying: LinkTabPlacement.linkTabSlots(
                 pagesNewTab: !fromPeek, background: background, backgroundTabsBelowCurrent: store.settings.backgroundTabsBelowCurrent,
                 standalone: standalone, pinnedFolderLinks: store.settings.linksStayInPinnedFolders))
         }
         let tab = store.createTab(url: url, in: sourceSpace, select: !background, parent: slot?.parent, index: slot?.index,
-                                  window: windowID, referrer: source)
-        if background, !standalone, grouped == nil, let source { store.linkOpenedUngrouped(tab.id, from: source) }
+                                  window: windowID, referrer: source, treeParent: tree == nil ? nil : source)
+        if background, !standalone, tree == nil, grouped == nil, let source { store.linkOpenedUngrouped(tab.id, from: source) }
         if !standalone {
             beginRedirectRouting(for: tab.id, space: effectiveSourceSpace)
         }
@@ -3897,6 +3900,7 @@ final class BrowserManager: NSObject, @preconcurrency CraBrowserDelegate, WebKit
     /// Where a Peek's Expand puts its new tab when the Peek came from `source` in `space`: right below `source`, after
     /// the tabs it opened before, as a page's tab in front goes (LinkTabPlacement.peekExpandSlots, #2201); nil where new tabs go.
     func peekExpandSlot(from source: UUID, space: UUID) -> LinkTabPlacement.Slot? {
+        if let slot = store.treeSlot(from: source, space: space, window: windowID) { return slot }
         let standalone = store.isStandalone(window: windowID) || store.isStandalone(space: space)
         return firstLinkTabSlot(from: source, space: space, trying: LinkTabPlacement.peekExpandSlots(
             standalone: standalone, pinnedFolderLinks: store.settings.linksStayInPinnedFolders)).slot

@@ -27,6 +27,7 @@ struct SidebarListDrop: Equatable {
     var isLink: Bool { draggedID == Self.link }
     /// nil while the drop would leave the item where it is.
     var target: Target?
+    var treeDrop: TabTreeDrop?
     /// Insertion line in the list's coordinate space.
     var line: Line?
     /// The rows on either side of the line, nudged apart.

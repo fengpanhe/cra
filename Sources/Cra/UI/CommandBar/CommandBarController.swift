@@ -130,6 +130,7 @@ final class CommandBarController {
 
     /// The group whose + row opened the bar (Open folders on cards), where its new tab goes; every opening sets it.
     private(set) var group: UUID?
+    private(set) var treeParent: UUID?
 
     /// How the bar is closing, read by `onClose`: a pick, or a dismissal (Esc, its ✕, a click past it). Add Split
     /// View's empty pane goes with a dismissed bar (EmptyPaneBar, #1226).
@@ -159,7 +160,8 @@ extension CommandBarController {
         }
     }
 
-    func open(mode: CommandBarMode, prefill: String?, group: UUID? = nil) {
+    func open(mode: CommandBarMode, prefill: String?, group: UUID? = nil, treeParent: UUID? = nil) {
+        self.treeParent = treeParent
         openings += 1
         let hasPrefill = !(prefill?.trimmingCharacters(in: .whitespaces).isEmpty ?? true)
         engine.beginSession(spaceShown: spaceShown, prepareAsync: !hasPrefill) { [weak self] in

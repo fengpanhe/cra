@@ -3549,3 +3549,20 @@
 "Sign In to GitHub Enterprise…" = "登录 GitHub Enterprise…";
 "Sign back in to GitHub Enterprise." = "请重新登录 GitHub Enterprise。";
 "We’re having trouble connecting to GitHub Enterprise; click here to see your Pull Requests." = "连接 GitHub Enterprise 时遇到问题；点按此处查看你的拉取请求。";
+
+/* Tree Tabs */
+"Tree Tabs" = "树形标签页";
+"Nest links under their source in Today. Hold Option when starting a drag for standard drag and drop." = "在「今天」中，将链接打开的新标签页嵌套在来源标签页下。按住 Option 开始拖动可使用原有拖放方式。";
+"Indentation" = "每级缩进";
+"New Child Tab" = "新建子标签页";
+"Make Child Tab" = "移为子标签页";
+"Expand Branch" = "展开分支";
+"Collapse Branch" = "折叠分支";
+"Collapse Other Branches" = "折叠其他分支";
+"Locate in Tree" = "在树中定位";
+"Indent" = "降低一级";
+"Promote" = "提升一级";
+"Detach to Root" = "移到顶层";
+"Close Branch" = "关闭分支";
+"Close Descendants" = "关闭所有下级标签页";
+"Close Only This Tab" = "仅关闭此页，保留子标签页";

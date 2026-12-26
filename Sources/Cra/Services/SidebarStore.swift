@@ -41,6 +41,8 @@ final class SidebarStore {
 
     /// Observed item by item (ItemTable): a view re-renders when an item it read changes.
     let items = ItemTable()
+    @ObservationIgnored var treeCacheRevision = -1
+    @ObservationIgnored var treeCache: [UUID: [UUID: (Set<UUID>, TabTreeIndex)]] = [:]
 
     private(set) var archive: [ArchivedItem] = [] {
         didSet {
@@ -77,6 +79,10 @@ final class SidebarStore {
             // Deliver the disable edge inline, including master-switch/replacement and same-turn off/on.
             if oldValue.askOnPage && !settings.askOnPage {
                 NotificationCenter.default.post(name: AskOnPage.disabledNotification, object: self)
+            }
+            if settings.treeTabsEnabled && !oldValue.treeTabsEnabled {
+                repairTreeLists(all: true)
+                touch()
             }
             scheduleSettingsSave()
             changedHere()
@@ -363,7 +369,12 @@ extension SidebarStore {
 
     private func loadInitialState(deferSecondaryLoad: Bool, secondaryLoadBarrier: (@Sendable () -> Void)?) {
         isLoadingInitialState = true
-        defer { isLoadingInitialState = false }
+        defer {
+            let initialize = settings.treeTabsEnabled && !settings.treeTabsInitialized
+            repairTreeLists(all: true)
+            isLoadingInitialState = false
+            if initialize { scheduleSettingsSave(); touch() }
+        }
         // Decode archive.json, history.json, commandbar.json and the Quick Actions files concurrently while the main thread
         // decodes sidebar.json, windows.json, settings.json and runs startup repair.
         let pending = SecondaryLoad()
@@ -833,11 +844,12 @@ extension SidebarStore {
         return keys
     }
 
-    private func touch(sidebarWindow: TimeInterval? = nil) {
+    func touch(sidebarWindow: TimeInterval? = nil) {
         dissolveLinkGroups()
         pruneEmptyGroups()
         // Inside asOneChange each step still tidies the tree; the change is counted, saved and told once, at its end.
         if holdingChange { changeHeld = true; return }
+        repairTreeLists()
         revision &+= 1
         save(sidebarWindow: sidebarWindow)
         changedHere()
@@ -931,6 +943,7 @@ extension SidebarStore {
         let own = isStandalone(window: id) ? gone.focusedSpaceID : nil
         prefs.windows.removeAll { $0.id == id }
         pinnedPeeks[id] = nil
+        treeCache[id] = nil
         for tab in shownInWindow.keys { shownInWindow[tab]?[id] = nil }
         if activeWindowID == id { activeWindowID = prefs.windows.first { !isStandalone(window: $0.id) }?.id ?? prefs.windows[0].id }
         if let sid = own, let space = spaces[sid] {
@@ -1266,8 +1279,10 @@ extension SidebarStore {
         var out: [SidebarRowPicks.Row] = []
         let showsLoaded = settings.showLoadedTabsInClosedFolders
         func walk(_ id: UUID, pinned: Bool) {
+            let tree = settings.treeTabsEnabled && !pinned ? treeIndex(in: id, window: self.window(window).id) : nil
             for c in children(of: id) {
                 if c.isTab {
+                    if tree?.rows[c.id]?.isVisible == false { continue }
                     out.append(.init(id: c.id, pinned: pinned))
                     continue
                 }
@@ -1276,9 +1291,7 @@ extension SidebarStore {
                 if isExpanded(c.id, window: window) {
                     walk(c.id, pinned: pinned)
                 } else if showsLoaded {
-                    out += FolderPeek.shown(peeked: peekedTabs(in: c.id, window: window).map(\.id), showsLoaded: true, isLoaded: hasPage) {
-                        tabs(under: c.id).map(\.id)
-                    }.map { .init(id: $0, pinned: pinned) }
+                    out += closedFolderRows(in: c.id, window: window, isLoaded: hasPage).map { .init(id: $0, pinned: pinned) }
                 }
             }
         }
@@ -1327,8 +1340,7 @@ extension SidebarStore {
                     // A closed folder's rows as the sidebar draws them: its peek, and with "Show loaded tabs in closed
                     // folders" on its loaded tabs too (#1031), so ⌘1…⌘9 and Next Tab reach every row in sight.
                     else {
-                        walk(FolderPeek.shown(peeked: peekedTabs(in: id, window: window).map(\.id), showsLoaded: settings.showLoadedTabsInClosedFolders,
-                                              isLoaded: hasPage) { self.tabs(under: id).map(\.id) })
+                        walk(closedFolderRows(in: id, window: window, isLoaded: hasPage))
                     }
                 }
             }
@@ -1496,7 +1508,7 @@ extension SidebarStore {
     func createTab(url: String, title: String = "", customTitle: String? = nil, in spaceID: UUID? = nil,
                    pinned: Bool = false, select: Bool = true, parent: UUID? = nil, index: Int? = nil,
                    window: UUID? = nil, referrer: UUID? = nil, container: UUID? = nil,
-                   fresh: Bool = false) -> SidebarItem {
+                   fresh: Bool = false, treeParent: UUID? = nil) -> SidebarItem {
         var sid = spaceID ?? focusedSpaceID(window: window), window = window, parent = parent, index = index
         // Chrome's Settings, Extensions, History and password pages never load in incognito: as in
         // Chrome they open in the normal window in use last, which comes to the front (#412).
@@ -1516,6 +1528,10 @@ extension SidebarStore {
             var t = TabData(url: url, title: title)
             t.activeTabBeforeCreationID = selectedTabID(in: sid, window: window)
             t.referrerID = referrer
+            if let source = treeParent, settings.treeTabsEnabled, items[source]?.parentID == parentID,
+               !leavesIncognito, treeContainer(parentID) != nil {
+                t.treeParentID = source
+            }
             // A link, pop-up or Peek's page stays in its opener's container, sign-ins and all (#1535).
             // `container`: a page that comes with its live browser (a Peek's) stays in the container it loaded in.
             // A space on another profile than the container's (#2012) has none: there the tab takes the space's profile.
@@ -1616,6 +1632,10 @@ extension SidebarStore {
         let sid = preferredSpace.flatMap { isInSpace(id, $0) ? $0 : nil } ?? spaceID(ofItem: id, window: w) ?? focused
         // Incognito and Blank Windows show only their own tabs, and only there.
         guard isStandalone(window: w) ? sid == focused : !isStandalone(space: sid) else { return }
+        if settings.treeTabsEnabled, let p = it.parentID, treeContainer(p)?.isFolder == true {
+            for folder in folderChain(of: id) where !isExpanded(folder, window: w) { setExpanded(folder, true, window: w) }
+        }
+        revealTreeTab(id, window: w)
         // The tab on screen since launch, left now, was shown this session though its time is the last one's: ⌃Tab
         // keeps it (RecentTabOrder, #1576).
         if let left = self.window(w).selectedTabPerSpace[focused], left != id { noteOnScreenSinceLaunch(left) }
@@ -2298,6 +2318,11 @@ extension SidebarStore {
             touch()
             return
         }
+        if !holdingChange, settings.treeTabsInitialized, it.isTab, fromParent != newParent {
+            for child in items.treeChildren[id] ?? [] where items[child]?.parentID == fromParent {
+                setTreeParent(it.tab?.treeParentID, for: child)
+            }
+        }
         detach(id)
         it = items[id] ?? it
         var parent = items[newParent]!
@@ -2339,10 +2364,14 @@ extension SidebarStore {
     /// order, starting at `index` (appended when nil).
     func moveItems(_ ids: [UUID], to newParent: UUID, index: Int?) {
         var at = index
-        for id in ids {
-            moveItem(id, to: newParent, index: at)
-            if at != nil, let i = items[newParent]?.children.firstIndex(of: id) { at = i + 1 }
+        func moveAll() {
+            for id in ids {
+                moveItem(id, to: newParent, index: at)
+                if at != nil, let i = items[newParent]?.children.firstIndex(of: id) { at = i + 1 }
+            }
         }
+        if settings.treeTabsInitialized && ids.count > 1 { asOneChange(moveAll) }
+        else { moveAll() }
     }
 
     /// Items let go on a folder's row go in at the top, in their order, and the folder stays as
@@ -3470,8 +3499,25 @@ extension SidebarStore {
         if p != prefs { prefs = p }
     }
 
-    /// The tabs a closed folder lists under itself (FolderPeek), in sidebar order.
+    /// With Tree Tabs a collapsed Today group shows just its header. Ignore both saved
+    /// peeks and loaded pages without changing the window's selection or unloading a page.
+    private func hidesGroupContents(_ folder: UUID) -> Bool {
+        settings.treeTabsEnabled && treeContainer(folder)?.isFolder == true
+    }
+
+    func closedFolderRows(in folder: UUID, window: UUID?, isLoaded: (UUID) -> Bool) -> [UUID] {
+        guard !hidesGroupContents(folder) else { return [] }
+        return FolderPeek.shown(peeked: recordedPeeks(in: folder, window: window).map(\.id),
+                                showsLoaded: settings.showLoadedTabsInClosedFolders, isLoaded: isLoaded) {
+            tabs(under: folder).map(\.id)
+        }
+    }
+
     func peekedTabs(in folder: UUID, window: UUID? = nil) -> [SidebarItem] {
+        hidesGroupContents(folder) ? [] : recordedPeeks(in: folder, window: window)
+    }
+
+    private func recordedPeeks(in folder: UUID, window: UUID?) -> [SidebarItem] {
         items.observe(folder)
         let peeks = folders(window).peekedFolders
         guard peeks[folder] != nil else { return [] }
@@ -3489,13 +3535,13 @@ extension SidebarStore {
     /// loaded tabs in closed folders" on, a closed folder's loaded tabs are rows too (#1031):
     /// the same FolderPeek.shown as the sidebar, `hasPage` being its awake tabs.
     func shownTabs(under id: UUID, window: UUID? = nil) -> [UUID] {
-        children(of: id).flatMap { c -> [UUID] in
-            if c.isTab { return [c.id] }
+        let tree = settings.treeTabsEnabled ? treeIndex(in: id, window: self.window(window).id) : nil
+        return children(of: id).flatMap { c -> [UUID] in
+            if c.isTab { return tree?.rows[c.id]?.isVisible == false ? [] : [c.id] }
             if c.isSplit { return [focusedPane(of: c)].compactMap { $0 } }
             guard c.isFolder else { return [] }
             if isExpanded(c.id, window: window) { return shownTabs(under: c.id, window: window) }
-            return FolderPeek.shown(peeked: peekedTabs(in: c.id, window: window).map(\.id), showsLoaded: settings.showLoadedTabsInClosedFolders,
-                                    isLoaded: hasPage) { tabs(under: c.id).map(\.id) }
+            return closedFolderRows(in: c.id, window: window, isLoaded: hasPage)
         }
     }
 
@@ -4003,18 +4049,30 @@ extension SidebarStore {
         if let folder, let live = liveFolder(containing: folder) {
             hideLiveItem(id, in: live.id)
         }
+        var entry = ArchivedItem(archivedAt: clock.now, reason: reason, sourceSpaceID: sid, wasPinned: pinned, item: it,
+                                 sourceFolderID: folder, sourceIndex: index, clearBatchID: clearBatchID)
+        if settings.treeTabsInitialized, let p = it.parentID, treeContainer(p) != nil {
+            // The last child can go before its collapsed parent when the active tab closes last.
+            if let parent = it.tab?.treeParentID, items.treeChildren[parent]?.count == 1 {
+                let windows = prefs.windows.filter { $0.collapsedTreeTabs.contains(parent) }.map(\.id)
+                if !windows.isEmpty { entry.collapsedTreeParentWindows = windows }
+            }
+            let children = (items.treeChildren[id] ?? []).filter { items[$0]?.parentID == p }
+            if !children.isEmpty {
+                entry.promotedTreeChildren = Array(children)
+                for child in children { setTreeParent(it.tab?.treeParentID, for: child) }
+                let collapsed = prefs.windows.filter { $0.collapsedTreeTabs.contains(id) }.map(\.id)
+                if !collapsed.isEmpty { entry.collapsedTreeWindows = collapsed }
+            }
+        }
         detach(id)
         items[id] = nil
         forgetClosedPinnedTab(id)
-        // Empty panes never had a page and incognito pages leave no trace: nothing for the Library. An incognito tab is
-        // kept in memory for its window's ⇧⌘T only, as Arc and Chrome do (#1369).
         if !it.isEmptyTab, isIncognito(space: sid) {
-            closedIncognito.closed(ArchivedItem(archivedAt: clock.now, reason: reason, sourceSpaceID: sid, wasPinned: pinned, item: it,
-                                                sourceFolderID: folder, sourceIndex: index, clearBatchID: clearBatchID))
+            closedIncognito.closed(entry)
         } else if !it.isEmptyTab {
-            archiveInFront(ArchivedItem(archivedAt: clock.now, reason: reason, sourceSpaceID: sid, wasPinned: pinned, item: it,
-                                        sourceFolderID: folder, sourceIndex: index,
-                                        sourceProfile: sid.map { CommandBarProfileScope.key(profileID(space: $0)) }, clearBatchID: clearBatchID))
+            entry.sourceProfile = sid.map { CommandBarProfileScope.key(profileID(space: $0)) }
+            archiveInFront(entry)
             if !settings.reopenClosedTabKeepsSelection || selectedIn.contains(where: { w, space in focusedSpaceID(window: w) == space }) {
                 closedWhileUnselected.remove(id)
             } else {
@@ -4032,7 +4090,7 @@ extension SidebarStore {
                     ?? closeSuccessor(of: id, openedFrom: it.tab?.referrerID, in: sid, window: w, list: list)
                 updateWindow(w) { $0.selectedTabPerSpace[sid] = next }
                 guard focusedSpaceID(window: w) == sid else { continue }
-                if let next { noteShown(next, window: w) }
+                if let next { revealTreeTab(next, window: w); noteShown(next, window: w) }
             }
         }
         if let split { collapseSplitIfNeeded(split.id) }
@@ -4110,7 +4168,14 @@ extension SidebarStore {
         // them" on too.
         if let back = closedPicks.reopening(id, inPlace: inPlace, archived: archive.map(\.id)) {
             let selects = select || back.opens != id
-            for t in back.tabs { restoreArchived(t, select: selects && t == back.opens, inPlace: true, undo: undo) }
+            if settings.treeTabsInitialized {
+                asOneChange {
+                    for t in back.tabs { restoreArchived(t, select: false, inPlace: true, undo: undo) }
+                    if selects, items[back.opens] != nil { selectTab(back.opens) }
+                }
+            } else {
+                for t in back.tabs { restoreArchived(t, select: selects && t == back.opens, inPlace: true, undo: undo) }
+            }
             reopenedPicks = back.picked
             return items[id]
         }
@@ -4167,8 +4232,29 @@ extension SidebarStore {
         let index = place.map { min(max(0, $0), p.children.count) } ?? (entry.wasPinned ? p.children.count : 0)
         p.children.insert(it.id, at: index)
         items[parent] = p
+        if inPlace { restoreTreeLinks(entry) }
         if select { selectTab(it.id, window: window) } else { touch() }
         return it
+    }
+
+    /// Replay promotions in reverse close order. Only siblings still under the
+    /// promoted parent can rejoin a restored node.
+    private func restoreTreeLinks(_ entry: ArchivedItem) {
+        let id = entry.id
+        guard let p = items[id]?.parentID, treeContainer(p) != nil else { return }
+        let parent = entry.item.tab?.treeParentID
+        for child in entry.promotedTreeChildren ?? [] where items[child]?.parentID == p &&
+            items[child]?.tab?.treeParentID == parent {
+            setTreeParent(id, for: child)
+        }
+        for w in entry.collapsedTreeWindows ?? [] {
+            updateWindow(w) { $0.collapsedTreeTabs.insert(id) }
+        }
+        if let parent, items[parent]?.parentID == p {
+            for w in entry.collapsedTreeParentWindows ?? [] {
+                updateWindow(w) { $0.collapsedTreeTabs.insert(parent) }
+            }
+        }
     }
 
     /// A group's header ✕ (SpaceListView.closeTabGroup) or Delete Folder (`deleting`) is about to archive the tabs of `id`:
@@ -4185,7 +4271,13 @@ extension SidebarStore {
     /// One ⌘W is about to send the picked tabs `ids` to the Archive (MainWindowController.closeCurrentTab), `front` the tab in
     /// front: one ⇧⌘T or ⌘Z then brings back all of them, each at its place, as in Dia, with `front` in front again
     /// (ReopenClosedPicks). A tab that never reaches the Archive (an empty one, an incognito one) is left out then.
-    func keepClosedPicks(_ ids: [UUID], front: UUID?) { closedPicks.keep(ids, front: front) }
+    func keepClosedPicks(_ ids: [UUID], front: UUID?) {
+        if settings.treeTabsEnabled, let first = ids.first, let p = items[first]?.parentID,
+           let group = treeContainer(p), group.isFolder, Set(group.children) == Set(ids) {
+            keepClosedGroup(p)
+        }
+        closedPicks.keep(ids, front: front)
+    }
 
     /// The tabs that the last ⇧⌘T or ⌘Z brought back from one ⌘W on picks, for the window to pick them again, so a second
     /// ⌘W closes them together again (ReopenClosedPicks.Reopened.picked); empty after any other reopen. Reading it empties
@@ -4209,7 +4301,8 @@ extension SidebarStore {
     /// one `selected` is stamped by noteShown.
     private func putBack(_ back: ReopenClosedGroup.Reopened, open: Set<UUID>, selected: UUID?) {
         var archived: [UUID: SidebarItem] = [:]
-        for e in archive where back.rows[e.id] != nil { archived[e.id] = e.item }
+        let entries = archive.filter { back.rows[$0.id] != nil }
+        for e in entries { archived[e.id] = e.item }
         if !archived.isEmpty { archive.removeAll { back.rows[$0.id] != nil } }
         for (id, parent) in back.rows {
             guard var it = archived[id] else {
@@ -4228,6 +4321,7 @@ extension SidebarStore {
             p.children.insert(contentsOf: back.top, at: min(back.index, p.children.count))
             items[back.parent] = p
         }
+        for entry in entries { restoreTreeLinks(entry) }
         // Back in every window as it was: it left every window's folders when it went.
         changeFoldersEverywhere { f in for g in back.frames where g.isFolder { f.setExpanded(g.id, open.contains(g.id), tabGroup: g.isTabGroup) } }
     }
@@ -4365,7 +4459,15 @@ extension SidebarStore {
         let here = focusedSpaceID(window: w)
         if isIncognito(space: here) {
             guard let entry = closedIncognito.reopen(in: here) else { return nil }
-            if undo, let batch = entry.clearBatchID {
+            if settings.treeTabsEnabled,
+               let batch = closedPicks.reopening(entry.id, inPlace: true, archived: [entry.id] + closedIncognito.recentIDs(in: here)) {
+                let returning = closedIncognito.take(Set(batch.tabs), in: here)
+                asOneChange {
+                    for tab in [entry] + returning { putBackClosed(tab, in: here, select: false, inPlace: true, window: w) }
+                    selectTab(batch.opens, window: w)
+                    touch()
+                }
+            } else if undo, let batch = entry.clearBatchID {
                 putBackClear([entry] + closedIncognito.remainingClearBatch(batch, in: here), window: w)
             } else {
                 putBackClosed(entry, in: here, select: true, inPlace: true, window: w)

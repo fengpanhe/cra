@@ -40,7 +40,7 @@ typealias PermissionPopover = AppDialog
 
 // Unrelated shell services required to typecheck the complete production manager.
 // The tab store deliberately remains observable so stale callbacks can be asserted.
-struct TestTab { var url: String; var savedTitle = ""; var muted = false; var faviconKey: String?; var themeColor: String?; var activeTabBeforeCreationID: UUID?; var referrerID: UUID? }
+struct TestTab { var url: String; var savedTitle = ""; var muted = false; var faviconKey: String?; var themeColor: String?; var activeTabBeforeCreationID: UUID?; var referrerID: UUID?; var treeParentID: UUID? }
 struct TestItem {
     let id: UUID
     var tab: TestTab?
@@ -213,6 +213,8 @@ enum LinkTabPlacement { typealias Slot = SidebarStore.LinkSlot }
         return groupLinkClick
     }
 
+    var treeLinkSlot: LinkSlot?
+    func treeSlot(from source: UUID, space: UUID, window: UUID?) -> LinkSlot? { treeLinkSlot }
     func linkTabSlot(below source: UUID, afterEarlierLinks: Bool, space: UUID? = nil) -> LinkSlot? {
         linkSlotRequests.append((source, afterEarlierLinks, space))
         return linkSlot
@@ -294,11 +296,11 @@ enum LinkTabPlacement { typealias Slot = SidebarStore.LinkSlot }
     var createdAt: [UUID: (parent: UUID?, index: Int?)] = [:]
     @discardableResult
     func createTab(url: String, in space: UUID? = nil, select: Bool = false,
-                   parent: UUID? = nil, index: Int? = nil, window: UUID? = nil, referrer: UUID? = nil) -> TestItem {
+                   parent: UUID? = nil, index: Int? = nil, window: UUID? = nil, referrer: UUID? = nil, treeParent: UUID? = nil) -> TestItem {
         let sid = space ?? focusedSpace
         spaces.insert(sid)
         let previous = selectedTabPerSpace[sid]
-        let item = TestItem(id: UUID(), tab: TestTab(url: url, activeTabBeforeCreationID: previous, referrerID: referrer))
+        let item = TestItem(id: UUID(), tab: TestTab(url: url, activeTabBeforeCreationID: previous, referrerID: referrer, treeParentID: treeParent))
         items[item.id] = item
         createdAt[item.id] = (parent, index)
         itemSpaces[item.id] = sid

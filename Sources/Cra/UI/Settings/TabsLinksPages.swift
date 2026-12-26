@@ -46,6 +46,16 @@ struct BehaviorPage: View {
         @Bindable var store = store
         SettingsCardPane {
             SettingsFeatureCard {
+                SettingsToggleRow("Tree Tabs",
+                                  detail: "Nest links under their source in Today. Hold Option when starting a drag for standard drag and drop.",
+                                  isOn: $store.settings.treeTabsEnabled)
+                if store.settings.treeTabsEnabled {
+                    SettingsCardDivider()
+                    Stepper(L10n.tr("Indentation") + " · \(store.settings.treeTabIndent) pt", value: $store.settings.treeTabIndent, in: 0...24)
+                        .padding(12)
+                }
+            }
+            SettingsFeatureCard {
                 SettingsToggleRow("Reuse existing tabs",
                                   detail: "A link or address already open in this Space switches to its tab.",
                                   isOn: $store.settings.reuseExistingTabs)

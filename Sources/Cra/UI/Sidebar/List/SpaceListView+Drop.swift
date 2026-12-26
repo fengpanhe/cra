@@ -22,6 +22,10 @@ extension SpaceListView {
     /// `copying` (see `copies`): a new tab of the dragged tab's page goes where it's let go, and opens; the dragged
     /// tab stays where it was.
     func applyDrop(_ drop: SidebarListDrop, copying: Bool = false) {
+        if let operation = drop.treeDrop {
+            store.moveTreeBranches(ui.group(for: drop.draggedID, in: store), to: operation, window: ui.windowID)
+            return
+        }
         store.withPinningWindow(ui.windowID) {
             let id = drop.draggedID
             if copying {

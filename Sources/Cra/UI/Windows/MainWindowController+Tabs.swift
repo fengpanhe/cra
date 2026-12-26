@@ -19,7 +19,8 @@ extension MainWindowController {
         // their place and unload.
         // Picked folders stay (#1972): ⌘W closes tabs.
         let picked = sidebarUI.multiSelection.filter { store.item($0)?.isTab == true }
-        let ids = picked.isEmpty ? selectedTabID.map { [$0] } ?? [] : Array(picked)
+        let requested = picked.isEmpty ? selectedTabID.map { [$0] } ?? [] : Array(picked)
+        let ids = store.treeCloseTargets(requested, window: windowID)
         guard !ids.isEmpty else { return }
         sidebarUI.clearPicks()
         let action = SidebarClose.commandW(anyToday: ids.contains { !store.isPinned($0) })
@@ -337,8 +338,19 @@ extension MainWindowController {
         window.makeFirstResponder(nil)
     }
 
-    /// The row's ✕ on a tab it archives (#944): its page is asked first, as for ⌘W.
+    /// Input is the exact set to close, including hidden descendants only when requested.
+    func closeTreeTabs(_ ids: [UUID]) {
+        let open = selectedTabID
+        store.keepClosedPicks(ids, front: open)
+        for id in ids.filter({ $0 != open }) + ids.filter({ $0 == open }) {
+            closeTab(id, asking: true)
+        }
+        sidebarUI.multiSelection.subtract(ids)
+    }
+
     func archiveTabAsking(_ id: UUID) {
+        let ids = store.treeCloseTargets([id], window: windowID)
+        if ids.count > 1 { closeTreeTabs(ids); return }
         let pages = app.runtime(for: id) == nil ? [] : [id]
         if askPagesBeforeClosing(pages, then: { $0.store.archiveTab(id, reason: .manual) }) { return }
         store.archiveTab(id, reason: .manual)

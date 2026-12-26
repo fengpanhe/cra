@@ -1224,7 +1224,7 @@ final class LittleWindowController: NSWindowController, NSWindowDelegate, @preco
             return at == nil || at == sid ? target.browsers.peekExpandSlot(from: src, space: sid) : nil
         }
         let tab = store.createTab(url: b.currentURL, title: b.currentTitle, in: sid, select: true, parent: slot?.parent,
-                                  index: slot?.index, window: target.windowID, container: state.containerID)
+                                  index: slot?.index, window: target.windowID, container: state.containerID, treeParent: slot == nil ? nil : source)
         if let favicon, let key = FaviconKey.key(for: b.currentURL) { app.favicons.store(favicon, forKey: key, persist: !isIncognito) }
         movedToTab = true
         if let pendingHandoff = handoff {

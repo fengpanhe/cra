@@ -21,7 +21,7 @@ extension MainWindowController {
     }
 
     /// `group`: the group whose + row opened the bar (Open folders on cards); its new tab goes at the group's end.
-    func openCommandBar(_ mode: CommandBarMode, fromSidebarAddress: Bool = false, group: UUID? = nil) {
+    func openCommandBar(_ mode: CommandBarMode, fromSidebarAddress: Bool = false, group: UUID? = nil, treeParent: UUID? = nil) {
         guard let window else { return }
         // The bar takes the popup's focus, which closes it: its row then closes it rather than opening it again (#1654).
         if !commandBar.isOpen { popupUnderCommandBar = ExtensionPopupWindow.shownExtensionID }
@@ -39,7 +39,8 @@ extension MainWindowController {
         // Settings ▸ Tabs ▸ "New tab opens": Home Page makes a New Tab that shows the home page, and the bar opens on its
         // box once it is on screen.
         let newTab = HomePage.newTab(opens: store.settings.newTabOpens, homeShown: homeShown,
-                                     forGroup: group != nil, standalone: isStandalone, locked: store.isLocked(space: focusedSpaceID))
+                                     forGroup: group != nil || treeParent != nil, standalone: isStandalone,
+                                     locked: store.isLocked(space: focusedSpaceID))
         // Web Page (#2008): a tab loading the page, an extension's new tab page in Chrome's place, and no bar.
         // Not for the home page's own box, on a New Tab chrome://newtab was typed for (Discussion #1653).
         if mode == .newTab, !fromSidebarAddress, !homeSearchFromPage, newTab == .pageTab {
@@ -89,16 +90,16 @@ extension MainWindowController {
         commandBar.focusedSpaceID = focusedSpaceID
         commandBar.quietUntilTyped = commandBarOnHome
         shownUnderCommandBar = shownNow
-        commandBar.open(mode: effectiveMode, prefill: prefill, group: group)
+        commandBar.open(mode: effectiveMode, prefill: prefill, group: group, treeParent: treeParent)
         // Arc draws the New Tab row as the active one while the bar makes a new tab; the
         // sidebar scrolls to it (SpaceListView.revealActiveRow). A group's new tab goes elsewhere.
-        sidebarUI.newTabPlaceholderActive = effectiveMode == .newTab && !fillingEmptyPane && group == nil
+        sidebarUI.newTabPlaceholderActive = effectiveMode == .newTab && !fillingEmptyPane && group == nil && treeParent == nil
         // On the home page the bar is the page's own search: its field and rows drawn in the page, no panel.
         if commandBarOnHome {
             commandBar.attached = false
             if !HitchMonitor.background { NSApp.activate(ignoringOtherApps: true) }
             // ⌘T on the home page is a new tab's page: it plays in again, as one opened fresh does.
-            if mode == .newTab, !homeSearchFromPage, group == nil { homePage.appear(first: true) }
+            if mode == .newTab, !homeSearchFromPage, group == nil, treeParent == nil { homePage.appear(first: true) }
             takeKeysFromFloatingSidebar()
             homePage.beginSearch(commandBar)
             return
@@ -413,7 +414,10 @@ extension MainWindowController {
                 if onHomePage, let id = selectedTabID { browsers.beginRedirectRouting(for: id, space: focusedSpaceID) }
             case .routed(let space): store.createTab(url: url, in: space, window: windowID, fresh: true)
             case .newTab:
-                let tab = store.createTab(url: url, window: windowID, fresh: true)
+                let source = commandBar.treeParent
+                let slot = source.flatMap { store.treeSlot(from: $0, space: focusedSpaceID, window: windowID) }
+                let tab = store.createTab(url: url, parent: slot?.parent, index: slot?.index, window: windowID,
+                                          fresh: true, treeParent: slot == nil ? nil : source)
                 if !isStandalone { browsers.beginRedirectRouting(for: tab.id, space: focusedSpaceID) }
             case .group(let id):
                 let tab = store.createTab(url: url, in: store.spaceID(ofItem: id), parent: id, index: store.item(id)?.children.count,

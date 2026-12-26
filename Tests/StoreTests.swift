@@ -40,6 +40,7 @@ enum StoreTests {
         // Every n-th test from the k-th with --rest k/n: scripts/test-store.sh runs the rest as n processes at once,
         // beside the parts in `apart` (each test sets up its own store and clock; one process ran them all in ~10 s).
         let rest: [@MainActor () throws -> Void] = [
+            { treeTabs() },
             { pinnedClicksOpenFreshTodayTabs() },
             { pinnedFoldersOpenSavedPagesInOrder() },
             { pinnedCopiesKeepTheWindowAndContainer() },
@@ -410,6 +411,71 @@ enum StoreTests {
         arcLinkRoutes(store: composition.store)
         arcProfiles(plan: plan, store: composition.store)
         arcSiteProfiles(plan: plan, store: composition.store)
+    }
+
+    @MainActor
+    private static func treeTabs() {
+        let store = AppComposition(clock: ManualScheduler()).store
+        let space = store.createSpace(title: "Tree tabs", emoji: "", focus: true)
+        let w = store.window().id
+        store.settings.newTabsAtTop = false
+        store.settings.treeTabsEnabled = false
+        store.settings.treeTabsInitialized = false
+        let a = store.createTab(url: "https://example.com/a", in: space.id).id
+        let b = store.createTab(url: "https://example.com/b", in: space.id, referrer: a).id
+        store.settings.treeTabsEnabled = true
+        expect(store.item(b)?.tab?.treeParentID == a, "first activation infers contiguous links")
+        let slot = store.treeSlot(from: b, space: space.id, window: w)
+        let c = store.createTab(url: "https://example.com/c", in: space.id, parent: slot?.parent,
+                                index: slot?.index, window: w, referrer: b, treeParent: b).id
+        let second = store.addWindow(spaceID: space.id, frame: nil)
+        store.toggleTreeBranch(a, window: w)
+        expect(store.selectedTabID(window: w) == a, "folding an active descendant selects its root")
+        expect(store.treeCloseTargets([a, c], window: w) == [a, b, c], "folded branch closes once")
+        expect(store.treeCloseTargets([a], window: second.id) == [a], "another window stays expanded")
+        store.selectTab(c, window: w)
+        expect(!store.window(w).collapsedTreeTabs.contains(a), "selection reveals the ancestor chain")
+        store.archiveTab(b, reason: .manual)
+        expect(store.item(c)?.tab?.treeParentID == a, "a surviving child is promoted")
+        _ = store.reopenLastClosed(in: w)
+        expect(store.item(c)?.tab?.treeParentID == b, "undo reverses the promotion")
+        store.toggleTreeBranch(a, window: w)
+        store.keepClosedPicks([a, b, c], front: a)
+        for id in [b, c, a] { store.archiveTab(id, reason: .manual) }
+        _ = store.reopenLastClosed(in: w)
+        expect(store.treeCloseTargets([a], window: w) == [a, b, c], "one undo restores the collapsed branch")
+        store.moveTreeBranches([b], to: .detach, window: w)
+        store.settings.treeTabsEnabled = false
+        store.settings.treeTabsEnabled = true
+        expect(store.item(b)?.tab?.treeParentID == nil && store.item(b)?.tab?.referrerID == a,
+               "a manual detach survives the switch without changing Back")
+        expect(store.item(c)?.tab?.treeParentID == b, "detach carries descendants")
+        store.moveItem(b, to: space.pinnedContainerID, index: nil)
+        expect(store.item(c)?.tab?.treeParentID == nil, "no link to a pinned tab survives")
+        expect(store.treeSlot(from: b, space: space.id, window: w) == nil, "pins keep their existing placement")
+        store.settings.folderCards = true
+        let group = store.newGroup(with: a)
+        let inside = store.treeSlot(from: a, space: space.id, window: w)
+        expect(group != nil && inside?.parent == group, "manual Today groups have their own trees")
+        let child = store.createTab(url: "https://example.com/group", in: space.id, parent: group,
+                                    index: inside?.index, window: w, treeParent: a)
+        expect(store.treeForTab(a, window: w)?.rows[child.id]?.depth == 1, "group header is outside the tab depth")
+        guard let group else { return }
+        store.setExpanded(group, false, window: w)
+        expect(store.selectedTabID(window: w) == child.id, "closing a group leaves its active page selected")
+        expect(store.peekedTabs(in: group, window: w).isEmpty, "Tree Tabs hides the active row in a closed Today group")
+        store.settings.showLoadedTabsInClosedFolders = true
+        store.hasPage = { _ in true }
+        expect(store.closedFolderRows(in: group, window: w, isLoaded: { _ in true }).isEmpty,
+               "even loaded tabs stay inside the closed group")
+        expect(!store.shownTabs(under: space.todayContainerID, window: w).contains(child.id) &&
+               !store.shortcutTabs(in: space.id, window: w).contains(child.id) &&
+               !store.listedTabIDs(in: space.id, window: w).contains(child.id), "selection and shortcuts match the visible rows")
+        store.settings.treeTabsEnabled = false
+        expect(store.peekedTabs(in: group, window: w).map(\.id) == [child.id], "ordinary folder peeks still work with Tree Tabs off")
+        store.settings.treeTabsEnabled = true
+        store.setExpanded(group, true, window: w)
+        expect(store.shownTabs(under: space.todayContainerID, window: w).contains(child.id), "expanding restores the active row")
     }
 
     // promise: #2420

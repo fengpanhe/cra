@@ -67,6 +67,8 @@ public struct TabData: Codable, Equatable {
     /// The tab a link opened this one from (Arc: referrerID). Back with no page behind closes this
     /// tab and shows that one (BackToReferrer, #273). Saved, as the page's history is (PageHistory).
     public var referrerID: UUID?
+    /// Editable sidebar ancestry. Navigation always uses referrerID.
+    public var treeParentID: UUID?
     /// Favicon cache key: the host, then the page's own icon once it loads (FaviconKey, #211).
     public var faviconKey: String?
     /// Favicon cache key of an image the user picked; wins over the site's favicon.
@@ -589,6 +591,9 @@ public struct ArchivedItem: Codable, Identifiable, Equatable {
     public var sourceProfile: String? = nil
     /// A single Clear invocation. Undo restores its surviving entries together.
     public var clearBatchID: UUID? = nil
+    public var promotedTreeChildren: [UUID]?
+    public var collapsedTreeWindows: [UUID]?
+    public var collapsedTreeParentWindows: [UUID]?
 
     public init(archivedAt: Date, reason: ArchiveReason, sourceSpaceID: UUID?, wasPinned: Bool, item: SidebarItem,
                 fromLittleWindow: Bool? = nil, sourceFolderID: UUID? = nil, sourceIndex: Int? = nil, sourceProfile: String? = nil,
@@ -789,6 +794,9 @@ public struct AppSettings: Codable, Equatable {
     /// Cra's own, not in Arc (after Dia's "⌘-clicking links creates tab groups"), off by default: ⌘-clicking a link in a
     /// Today tab puts that tab and the link's in a folder that goes away when one tab is left (`LinkGroupFolder`).
     public var groupCommandClickedLinks: Bool = false
+    public var treeTabsEnabled = false
+    public var treeTabIndent = 16
+    public var treeTabsInitialized = false
     /// Settings ▸ Links ▸ "⌥⇧-click opens tab in group", Cra's own, not in Arc (after Dia), off by default: a link
     /// ⌥⇧-clicked in a tab of a group opens as a tab in that group, where new tabs go (its top or its end, as
     /// `newTabsAtTop` says), behind the page, instead of a Peek
@@ -1456,6 +1464,7 @@ public struct WindowSession: Codable, Equatable, Identifiable {
     public var id = UUID()
     public var focusedSpaceID: UUID?
     public var selectedTabPerSpace: [UUID: UUID] = [:]
+    public var collapsedTreeTabs: Set<UUID> = []
     public var frame: String?
     public var sidebarVisible = true
     /// In macOS full screen (the green button, ⌃⌘F; not a page's video), so the window opens in
@@ -1654,6 +1663,9 @@ extension AppSettings {
         }
         splitMiddleClickAddsPane = try c.decodeIfPresent(Bool.self, forKey: .splitMiddleClickAddsPane) ?? false
         groupCommandClickedLinks = try c.decodeIfPresent(Bool.self, forKey: .groupCommandClickedLinks) ?? false
+        treeTabsEnabled = try c.decodeIfPresent(Bool.self, forKey: .treeTabsEnabled) ?? false
+        treeTabIndent = min(24, max(0, try c.decodeIfPresent(Int.self, forKey: .treeTabIndent) ?? 16))
+        treeTabsInitialized = try c.decodeIfPresent(Bool.self, forKey: .treeTabsInitialized) ?? false
         optionShiftClickOpensTabInGroup = try c.decodeIfPresent(Bool.self, forKey: .optionShiftClickOpensTabInGroup) ?? false
         linksStayInPinnedFolders = try c.decodeIfPresent(Bool.self, forKey: .linksStayInPinnedFolders) ?? false
         openPinnedTabsInToday = try c.decodeIfPresent(Bool.self, forKey: .openPinnedTabsInToday) ?? false
@@ -1871,6 +1883,7 @@ extension WindowSession {
         id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
         focusedSpaceID = try c.decodeIfPresent(UUID.self, forKey: .focusedSpaceID)
         selectedTabPerSpace = try c.decodeIfPresent([UUID: UUID].self, forKey: .selectedTabPerSpace) ?? [:]
+        collapsedTreeTabs = try c.decodeIfPresent(Set<UUID>.self, forKey: .collapsedTreeTabs) ?? []
         frame = try c.decodeIfPresent(String.self, forKey: .frame)
         sidebarVisible = try c.decodeIfPresent(Bool.self, forKey: .sidebarVisible) ?? true
         fullScreen = try c.decodeIfPresent(Bool.self, forKey: .fullScreen) ?? false
@@ -1923,6 +1936,7 @@ extension TabData {
         timeLastActiveAt = try c.decodeIfPresent(Date.self, forKey: .timeLastActiveAt)
         activeTabBeforeCreationID = try c.decodeIfPresent(UUID.self, forKey: .activeTabBeforeCreationID)
         referrerID = try c.decodeIfPresent(UUID.self, forKey: .referrerID)
+        treeParentID = try c.decodeIfPresent(UUID.self, forKey: .treeParentID)
         faviconKey = try c.decodeIfPresent(String.self, forKey: .faviconKey) ?? URL(string: url)?.host
         customIconKey = try c.decodeIfPresent(String.self, forKey: .customIconKey)
         tileColor = try c.decodeIfPresent(String.self, forKey: .tileColor)

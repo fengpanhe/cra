@@ -116,6 +116,7 @@ extension SettingsIndex {
         SettingsEntry(tab: .tabs, page: .previews, section: "", title: "Notion Calendar", detail: "", marked: false),
         SettingsEntry(tab: .tabs, page: .previews, section: "", title: "GitHub Pull Requests", detail: "", marked: false),
         SettingsEntry(tab: .tabs, page: .previews, section: "", title: "Show Previews", detail: "", marked: true),
+        SettingsEntry(tab: .tabs, page: .behavior, section: "", title: "Tree Tabs", detail: "Nest links under their source in Today. Hold Option when starting a drag for standard drag and drop.", marked: true),
         SettingsEntry(tab: .tabs, page: .behavior, section: "", title: "Reuse existing tabs", detail: "A link or address already open in this Space switches to its tab.", marked: true),
         SettingsEntry(tab: .tabs, page: .behavior, section: "", title: "Create Today headers manually", detail: "Right-click selected Today tabs ▸ New Header names a group.", marked: true),
         SettingsEntry(tab: .tabs, page: .behavior, section: "", title: "Share Favorites across Spaces", detail: "Spaces on the same profile share their Favorites.", marked: true),

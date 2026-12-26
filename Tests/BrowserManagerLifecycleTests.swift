@@ -2065,6 +2065,17 @@ enum BrowserManagerLifecycleTests {
         _ = manager.browser(page, popupHostForURL: "https://example.test/below", inBackground: true)
         expect(opened("https://example.test/below").map { $0.parent == below.parent && $0.index == below.index } == true,
                "with the setting on, the slot below the source wins")
+        let branch = SidebarStore.LinkSlot(parent: group.parent, index: 7)
+        store.treeLinkSlot = branch
+        for popup in [true, false] {
+            let url = "https://example.test/tree-\(popup)"
+            if popup { _ = manager.browser(page, popupHostForURL: url, inBackground: true) }
+            else { _ = manager.openLinkTab(url, from: source, inBackground: true) }
+            let tab = store.items.values.first { $0.tab?.url == url }?.tab
+            expect(opened(url)?.index == branch.index && tab?.treeParentID == source && tab?.referrerID == source,
+                   "links and popups append after descendants and keep the navigation source")
+        }
+        store.treeLinkSlot = nil
         store.settings.backgroundTabsBelowCurrent = false
         store.linkSlot = nil
         manager.closeAll()

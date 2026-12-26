@@ -28,6 +28,16 @@ public final class ItemTable {
     /// `SidebarStore.pruneEmptyGroups()` avoids scanning every space's Today list on each `touch()`.
     @ObservationIgnored public private(set) var emptyTabGroupIDs: Set<UUID> = []
 
+    // Title, favicon and activity writes leave the tree index reusable.
+    @ObservationIgnored public private(set) var treeRevision = 0
+    @ObservationIgnored public private(set) var treeChildren: [UUID: Set<UUID>] = [:]
+    @ObservationIgnored private var changedLists: Set<UUID> = []
+
+    public func takeChangedLists() -> Set<UUID> {
+        defer { changedLists.removeAll(keepingCapacity: true) }
+        return changedLists
+    }
+
     public init() {}
 
     public subscript(id: UUID) -> SidebarItem? {
@@ -38,6 +48,21 @@ public final class ItemTable {
         set {
             let old = storage[id]
             guard old != newValue else { return }
+            if old?.children != newValue?.children || old?.parentID != newValue?.parentID ||
+                old?.tab?.treeParentID != newValue?.tab?.treeParentID || old?.isTab != newValue?.isTab ||
+                old?.isTabGroup != newValue?.isTabGroup {
+                treeRevision &+= 1
+                if old?.isTab != true || newValue?.isTab != true { changedLists.insert(id) }
+                if let p = old?.parentID { changedLists.insert(p) }
+                if let p = newValue?.parentID { changedLists.insert(p) }
+            }
+            if old?.tab?.treeParentID != newValue?.tab?.treeParentID {
+                if let p = old?.tab?.treeParentID {
+                    treeChildren[p]?.remove(id)
+                    if treeChildren[p]?.isEmpty == true { treeChildren[p] = nil }
+                }
+                if let p = newValue?.tab?.treeParentID { treeChildren[p, default: []].insert(id) }
+            }
             storage[id] = newValue
             tabs += (newValue?.isTab == true ? 1 : 0) - (old?.isTab == true ? 1 : 0)
             let wasEmptyGroup = old.map { $0.isTabGroup && $0.children.isEmpty } ?? false

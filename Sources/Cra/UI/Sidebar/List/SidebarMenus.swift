@@ -154,6 +154,37 @@ enum SidebarMenus {
         if list.closeGroup(for: id).count > 1, group != [id] { return picked(group, clicked: id, list: list) }
         guard let item = store.item(id), let tab = item.tab else { return menu }
         let open = store.isSelected(id, window: ui.windowID)
+        if let tree = store.treeForTab(id, window: ui.windowID), let row = tree.rows[id] {
+            add(menu, L10n.tr("New Child Tab")) { actions.newChildTab(id) }
+            let sub = submenu(menu, L10n.tr("Tree Tabs"))
+            if row.descendantCount > 0 {
+                add(sub, row.isCollapsed ? L10n.tr("Expand Branch") : L10n.tr("Collapse Branch")) {
+                    store.toggleTreeBranch(id, window: ui.windowID)
+                }
+            }
+            add(sub, L10n.tr("Collapse Other Branches")) {
+                store.collapseOtherTreeBranches(in: list.spaceID, keeping: id, window: ui.windowID)
+            }
+            add(sub, L10n.tr("Locate in Tree")) { list.locateTreeTab(id) }
+            sub.addItem(.separator())
+            let edits: [(TabTreeDrop, String)] = [(.indent, L10n.tr("Indent")), (.promote, L10n.tr("Promote")),
+                                                   (.detach, L10n.tr("Detach to Root"))]
+            for (edit, title) in edits {
+                add(sub, title, enabled: TabTreePlacement.destination(edit, source: id, tree: tree) != nil) {
+                    store.moveTreeBranches([id], to: edit, window: ui.windowID)
+                }
+            }
+            if row.descendantCount > 0 {
+                sub.addItem(.separator())
+                let branch = Array(tree.branch(of: id))
+                add(sub, L10n.tr("Close Branch") + " (\(branch.count))") { actions.closeTreeTabs(branch) }
+                add(sub, L10n.tr("Close Descendants") + " (\(row.descendantCount))") {
+                    actions.closeTreeTabs(Array(branch.dropFirst()))
+                }
+                add(sub, L10n.tr("Close Only This Tab")) { actions.closeTreeTabs([id]) }
+            }
+            menu.addItem(.separator())
+        }
         add(menu, action: "copyURL", L10n.tr("Copy Link")) { copy(CleanURL.withoutTrackers(tab.url)) }
         let web = SerializedURL.parse(CleanURL.withoutTrackers(tab.url)).flatMap { $0.scheme?.hasPrefix("http") == true ? $0 : nil }
         if let web { SharePicker.addMenu(to: menu, url: web) }
@@ -215,7 +246,13 @@ enum SidebarMenus {
         } else {
             // On cards the row shows ⌘W's key and does what ⌘W does, so a group whose last tab it is goes too.
             let cards = store.settings.folderCards
-            let archive = add(menu, action: "closeTab", L10n.tr("Archive Tab")) { cards ? actions.closeTabAsCommandW(id) : actions.closeTab(id) }
+            let targets = store.treeCloseTargets([id], window: ui.windowID)
+            let title = targets.count > 1 ? L10n.tr("Close Branch") + " (\(targets.count))" : L10n.tr("Archive Tab")
+            let archive = add(menu, action: "closeTab", title) {
+                if targets.count > 1 { actions.closeTreeTabs(targets) }
+                else if cards { actions.closeTabAsCommandW(id) }
+                else { actions.closeTab(id) }
+            }
             alternate(add(menu, L10n.tr("Archive Other Tabs"), enabled: store.hasTodayTabs(above: id) || store.hasTodayTabs(below: id)) {
                 store.archiveOtherTabs(id)
             }, of: archive)
@@ -463,7 +500,9 @@ enum SidebarMenus {
                         let open = store.selectedTabID(window: ui.windowID)
                         let cards = store.settings.folderCards
                         for id in folders { store.deleteFolder(id) }
-                        let tabIDs = ids.filter { !folders.contains($0) && store.item($0) != nil }
+                        let picks = ids.filter { !folders.contains($0) && store.item($0) != nil }
+                        let tabIDs = store.treeCloseTargets(picks, window: ui.windowID)
+                        if tabIDs != picks { store.keepClosedPicks(tabIDs, front: open) }
                         for id in tabIDs.filter({ $0 != open }) + tabIDs.filter({ $0 == open }) {
                             if store.isPinned(id) {
                                 store.archiveTab(id, reason: .manual)

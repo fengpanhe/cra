@@ -36,6 +36,19 @@ public struct IncognitoClosedTabs: Equatable {
         return last
     }
 
+    /// A branch follows the same newest-first replay order as the ordinary archive.
+    public func recentIDs(in space: UUID) -> [UUID] {
+        (bySpace[space] ?? []).reversed().map(\.id)
+    }
+
+    public mutating func take(_ ids: Set<UUID>, in space: UUID) -> [ArchivedItem] {
+        guard var list = bySpace[space] else { return [] }
+        let entries = list.reversed().filter { ids.contains($0.id) }
+        list.removeAll { ids.contains($0.id) }
+        bySpace[space] = list.isEmpty ? nil : list
+        return entries
+    }
+
     /// In reverse closing order. Restore only a batch whose newest member was just undone.
     public mutating func remainingClearBatch(_ batch: UUID, in space: UUID) -> [ArchivedItem] {
         guard var list = bySpace[space] else { return [] }
