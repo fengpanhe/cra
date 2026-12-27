@@ -7,55 +7,33 @@ on:
 
 permissions:
   contents: read
+  actions: read
+  checks: read
 
 concurrency:
   group: macos-arm64-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  build:
-    name: Cra.app (arm64, release)
-    runs-on: xcode-27
-    timeout-minutes: 60
-    env:
-      CRA_ARCH: arm64
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Check Apple Silicon toolchain
-        run: |
-          uname -m
-          test "$(uname -m)" = "$CRA_ARCH"
-          xcodebuild -version
-          swift --version
-
-      - name: Cache Chromium engine
-        uses: actions/cache@v6
-        with:
-          path: vendor/engine
-          key: engine-${{ runner.arch }}-${{ hashFiles('scripts/fetch-engine.sh') }}
-
-      - name: Cache Sparkle
-        uses: actions/cache@v6
-        with:
-          path: vendor/sparkle
-          key: sparkle-${{ hashFiles('scripts/fetch-sparkle.sh') }}
-
-      - name: Build ad-hoc signed app
-        run: scripts/build.sh release
-
-      - name: Verify and package Cra.app
-        run: |
-          lipo -verify_arch arm64 build/Cra.app/Contents/MacOS/Cra
-          codesign --verify --deep --strict --verbose=2 build/Cra.app
-          ditto -c -k --keepParent build/Cra.app build/Cra-macOS-arm64.zip
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: Cra-macOS-arm64-${{ github.sha }}
-          path: build/Cra-macOS-arm64.zip
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 7
+  build1:
+    uses: ./.github/workflows/macos-arm64-attempt.yml
+    with:
+      attempt: 1
+  build2:
+    needs: build1
+    if: always() && (needs.build1.result == 'cancelled' || needs.build1.result == 'failure')
+    uses: ./.github/workflows/macos-arm64-attempt.yml
+    with:
+      attempt: 2
+  build3:
+    needs: build2
+    if: always() && (needs.build2.result == 'cancelled' || needs.build2.result == 'failure')
+    uses: ./.github/workflows/macos-arm64-attempt.yml
+    with:
+      attempt: 3
+  build4:
+    needs: build3
+    if: always() && (needs.build3.result == 'cancelled' || needs.build3.result == 'failure')
+    uses: ./.github/workflows/macos-arm64-attempt.yml
+    with:
+      attempt: 4
