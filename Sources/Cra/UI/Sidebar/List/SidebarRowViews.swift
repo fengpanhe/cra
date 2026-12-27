@@ -4801,7 +4801,7 @@ final class DividerRowView: SidebarRowView {
         // The squiggle stands in for the line while Tidy works.
         line.alphaValue = hasToday && !squiggle.isShowing ? 1 : 0
         let inSidebar = list?.ui.pointerInSidebar == true, onCard = list?.showsNewTab == false
-        let show = TodayClear.buttonShown(todayHasRows: hasToday, pointerInSidebar: inSidebar, pointerOnLine: isHovered,
+        let show = !showsTrees && TodayClear.buttonShown(todayHasRows: hasToday, pointerInSidebar: inSidebar, pointerOnLine: isHovered,
                                           tidying: tidy == .running, onSpacesCard: onCard)
         if show, clearButton == nil, let list {
             let b = ClearButton(colors: colors) { [weak list] in
@@ -4877,14 +4877,14 @@ final class DividerRowView: SidebarRowView {
             clear.frame = backingAlignedRect(NSRect(x: bounds.width - 16 - s.width, y: (bounds.height - s.height) / 2, width: s.width,
                                                     height: s.height), options: .alignAllEdgesNearest)
             right = clear.leadingInkX - 10
-            if let tidy = tidyButton, tidyReveal.covered {
-                // Arc 1.171: the line ends 9.5 pt before the broom.
-                let t = tidy.fittingSize
-                tidy.frame = backingAlignedRect(NSRect(x: clear.leadingInkX - TidyButton.separatorGap - t.width,
-                                                      y: (bounds.height - t.height) / 2, width: t.width, height: t.height),
-                                                options: .alignAllEdgesNearest)
-                right = tidy.frame.minX + TidyButton.broomInkInset - 9.5
-            }
+        }
+        if let tidy = tidyButton, tidyReveal.covered {
+            // Arc 1.171: the line ends 9.5 pt before the broom.
+            let t = tidy.fittingSize
+            let x = clear.map { $0.leadingInkX - TidyButton.separatorGap - t.width } ?? (bounds.width - 16 - t.width)
+            tidy.frame = backingAlignedRect(NSRect(x: x, y: (bounds.height - t.height) / 2, width: t.width, height: t.height),
+                                            options: .alignAllEdgesNearest)
+            right = tidy.frame.minX + TidyButton.broomInkInset - 9.5
         }
         let left = layoutTreeFoldButton(visible: hasToday && showsTrees && tidy != .running)
         let thickness = Self.lineThickness
