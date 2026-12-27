@@ -5,6 +5,7 @@ import CraCore
 
 extension TabRowView {
     var hasTreeBranch: Bool { (model?.tree?.descendantCount ?? 0) > 0 }
+    var isCollapsedTreeBranch: Bool { model?.tree?.isCollapsed == true && hasTreeBranch }
 
     func clearTreeObservation() {
         treeItemObservation = nil
@@ -23,29 +24,24 @@ extension TabRowView {
     }
 
     func applyTree(_ m: TabRowModel) {
-        let branch = (m.tree?.descendantCount ?? 0) > 0
-        if branch {
-            let arrow = treeArrow ?? {
-                let button = SidebarGlyphButton(symbol: "chevron.right", size: CraMetrics.favicon, iconSize: 10,
-                                                help: "", colors: colors) { [weak self] in
+        let count = m.tree?.descendantCount ?? 0
+        if count > 0 {
+            let overlay = treeDisclosure ?? {
+                let view = TabTreeDisclosureOverlay(colors: colors) { [weak self] in
                     guard let self, let id = self.model?.id, let list = self.list else { return }
                     list.store.toggleTreeBranch(id, window: list.ui.windowID)
                 }
-                button.passesPointerEvents = true
-                addSubview(button)
-                treeArrow = button
-                return button
+                addSubview(view)
+                treeDisclosure = view
+                return view
             }()
             let closed = m.tree?.isCollapsed == true
-            let help = closed ? L10n.tr("Expand Branch") : L10n.tr("Collapse Branch")
-            arrow.colors = colors
-            arrow.setSymbol(closed ? "chevron.right" : "chevron.down", iconSize: 10, help: help,
-                            animated: isHovered && model?.tree != nil && !ReduceMotion.isOn)
-            arrow.exposeAsButton(help)
-            arrow.isHidden = false
+            overlay.apply(collapsed: closed, count: count, colors: colors,
+                          animated: isHovered && model?.tree != nil && !ReduceMotion.isOn)
+            overlay.isHidden = false
         } else {
-            treeArrow?.highlighted = false
-            treeArrow?.isHidden = true
+            treeDisclosure?.setPointerOver(false)
+            treeDisclosure?.isHidden = true
         }
         if let row = m.tree, row.depth > 0, m.treeIndent > 0 {
             let view = treeGuides ?? {
@@ -65,29 +61,14 @@ extension TabRowView {
 
     func refreshTreeIcon(favicon: NSView) {
         let branch = hasTreeBranch
-        favicon.isHidden = branch && isHovered
+        let collapsed = isCollapsedTreeBranch
+        // Collapsed branches keep the site favicon behind the translucent '>' overlay;
+        // expanded branches swap the favicon for '⌄' on hover.
+        favicon.isHidden = branch && !collapsed && isHovered
         if branch {
-            treeArrow?.showGlyph(isHovered)
-            if !isHovered { treeArrow?.highlighted = false }
+            treeDisclosure?.setRowHovered(isHovered)
+            if !isHovered { treeDisclosure?.setPointerOver(false) }
         }
-    }
-
-    func treeCountAccessory(for m: TabRowModel) -> NSView? {
-        guard let row = m.tree, row.isCollapsed, row.descendantCount > 0, !m.editing else { return nil }
-        let label = treeCount ?? {
-            let field = NSTextField.sidebarLabel(size: 11, weight: .medium)
-            treeCount = field
-            return field
-        }()
-        label.stringValue = TabTreeMetrics.collapsedBadgePrefix + String(row.descendantCount)
-        label.textColor = colors.textSecondary
-        label.sizeToFit()
-        return label
-    }
-
-    func treeRestingControl() -> TabRowTrailing.Control? {
-        guard let m = model, let label = treeCountAccessory(for: m) else { return nil }
-        return TabRowTrailing.Control(width: label.frame.width, slot: label.frame.width)
     }
 
     func treeIndentOffset(start: CGFloat) -> CGFloat {
@@ -98,7 +79,9 @@ extension TabRowView {
 
     func layoutTree(start: CGFloat, faviconFrame: NSRect) {
         guard let m = model else { return }
-        if hasTreeBranch { treeArrow?.frame = faviconFrame }
+        if hasTreeBranch {
+            treeDisclosure?.frame = faviconFrame.insetBy(dx: -1, dy: -1)
+        }
         guard let guides = treeGuides, !guides.isHidden, let row = m.tree else { return }
         let maxOffset = max(0, bounds.width - start - TabTreeMetrics.maxContentReserve)
         let plan = TabTreeGuideLayout.compute(depth: row.depth, step: m.treeIndent, maxOffset: maxOffset,
@@ -116,7 +99,7 @@ extension TabRowView {
 
     func updateTreeDisclosureHover(at point: NSPoint, faviconFrame: NSRect) {
         guard hasTreeBranch else { return }
-        treeArrow?.highlighted = isHovered && isOnTreeDisclosure(point, faviconFrame: faviconFrame)
+        treeDisclosure?.setPointerOver(isHovered && isOnTreeDisclosure(point, faviconFrame: faviconFrame))
     }
 
     func handleTreeDisclosureClick(_ event: NSEvent, at point: NSPoint, faviconFrame: NSRect) -> Bool {
@@ -124,6 +107,122 @@ extension TabRowView {
               event.modifierFlags.intersection([.command, .shift, .control, .option]).isEmpty else { return false }
         list.store.toggleTreeBranch(m.id, window: list.ui.windowID)
         return true
+    }
+}
+
+// MARK: - Favicon disclosure overlay
+
+/// Renders the favicon-overlaid disclosure control:
+/// - Collapsed: always shows a translucent backdrop with '>' and a bottom-right descendant count badge.
+/// - Expanded: shows '⌄' only while the row is hovered.
+final class TabTreeDisclosureOverlay: NSView {
+    private let backdrop = NSView()
+    private let arrow: SidebarGlyphButton
+    private let badge = NSView()
+    private let countLabel = NSTextField.sidebarLabel(size: TabTreeMetrics.collapsedCountFontSize, weight: .semibold)
+    private var colors: SidebarColors
+    private var collapsed = false
+    private var count = 0
+    private var rowHovered = false
+    private var pointerOver = false
+
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    init(colors: SidebarColors, action: @escaping () -> Void) {
+        self.colors = colors
+        self.arrow = SidebarGlyphButton(symbol: "chevron.right", size: CraMetrics.favicon + 2, iconSize: 10,
+                                        help: "", colors: colors, action: action)
+        super.init(frame: .zero)
+        wantsLayer = true
+        clipsToBounds = false
+        backdrop.wantsLayer = true
+        backdrop.layer?.cornerRadius = TabTreeMetrics.collapsedBackdropCorner
+        backdrop.layer?.cornerCurve = .continuous
+        backdrop.layer?.actions = ["backgroundColor": NSNull()]
+        addSubview(backdrop)
+
+        arrow.passesPointerEvents = true
+        addSubview(arrow)
+
+        badge.wantsLayer = true
+        badge.layer?.cornerRadius = TabTreeMetrics.collapsedCountCorner
+        badge.layer?.cornerCurve = .continuous
+        badge.layer?.actions = ["backgroundColor": NSNull()]
+        countLabel.alignment = .center
+        badge.addSubview(countLabel)
+        addSubview(badge)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func apply(collapsed: Bool, count: Int, colors: SidebarColors, animated: Bool) {
+        self.collapsed = collapsed
+        self.count = count
+        self.colors = colors
+        let help = collapsed ? L10n.tr("Expand Branch") : L10n.tr("Collapse Branch")
+        arrow.colors = colors
+        arrow.setSymbol(collapsed ? "chevron.right" : "chevron.down", iconSize: 10, help: help, animated: animated)
+        arrow.exposeAsButton(help)
+        if collapsed {
+            countLabel.stringValue = TabTreeMetrics.badgeText(for: count)
+            countLabel.sizeToFit()
+        }
+        refreshAppearance()
+        needsLayout = true
+    }
+
+    func setRowHovered(_ hovered: Bool) {
+        guard hovered != rowHovered else { return }
+        rowHovered = hovered
+        refreshAppearance()
+    }
+
+    func setPointerOver(_ over: Bool) {
+        guard over != pointerOver else { return }
+        pointerOver = over
+        refreshAppearance()
+    }
+
+    private func refreshAppearance() {
+        let base: NSColor = colors.isDark ? .black : .white
+        backdrop.isHidden = !collapsed
+        if collapsed {
+            let alpha = pointerOver ? TabTreeMetrics.collapsedBackdropHoverAlpha : TabTreeMetrics.collapsedBackdropAlpha
+            backdrop.layer?.backgroundColor = base.withAlphaComponent(alpha).cgColor
+        }
+        arrow.tint = collapsed ? colors.textPrimary : nil
+        arrow.highlighted = !collapsed && pointerOver
+        arrow.showGlyph(collapsed || rowHovered)
+
+        let showBadge = collapsed && count > 0
+        badge.isHidden = !showBadge
+        if showBadge {
+            badge.layer?.backgroundColor = base.withAlphaComponent(TabTreeMetrics.collapsedCountBackdropAlpha).cgColor
+            countLabel.textColor = colors.textPrimary
+        }
+    }
+
+    override func layout() {
+        super.layout()
+        backdrop.frame = bounds
+        if collapsed {
+            arrow.frame = bounds.offsetBy(dx: -1.5, dy: -1)
+        } else {
+            arrow.frame = bounds
+        }
+        guard !badge.isHidden else { return }
+        let textSize = countLabel.frame.size
+        let padX: CGFloat = 1
+        let badgeH = max(10, ceil(textSize.height))
+        let badgeW = max(badgeH, ceil(textSize.width) + padX * 2)
+        let overhangX = min(4, max(2, (badgeW - 8) / 2 + 2))
+        badge.frame = NSRect(x: bounds.width - badgeW + overhangX,
+                             y: bounds.height - badgeH + 2,
+                             width: badgeW, height: badgeH)
+        countLabel.frame = NSRect(x: (badgeW - textSize.width) / 2,
+                                  y: (badgeH - textSize.height) / 2,
+                                  width: textSize.width, height: textSize.height)
     }
 }
 

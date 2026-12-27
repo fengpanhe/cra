@@ -5,7 +5,16 @@ public enum TabTreeMetrics {
     public static let foldDuration: TimeInterval = 0.18
     public static let maxContentReserve: CGFloat = 180
     public static let guideGap: CGFloat = 2
-    public static let collapsedBadgePrefix = "▸ "
+    public static let collapsedBackdropCorner: CGFloat = 5
+    public static let collapsedBackdropAlpha: CGFloat = 0.58
+    public static let collapsedBackdropHoverAlpha: CGFloat = 0.72
+    public static let collapsedCountCorner: CGFloat = 4.5
+    public static let collapsedCountBackdropAlpha: CGFloat = 0.86
+    public static let collapsedCountFontSize: CGFloat = 8.5
+
+    public static func badgeText(for count: Int) -> String {
+        count > 99 ? "99+" : String(max(0, count))
+    }
 }
 
 /// Pure guide geometry in row-local coordinates starting at the row's base leading edge.

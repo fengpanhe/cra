@@ -158,6 +158,9 @@ struct TabTreeTests {
 
         let zero = TabTreeGuideLayout.compute(depth: 2, step: 0, maxOffset: 200, faviconWidth: 16, continuing: [0])
         #expect(zero.elbowX == nil && zero.verticalXs.isEmpty)
+        #expect(TabTreeMetrics.badgeText(for: 3) == "3")
+        #expect(TabTreeMetrics.badgeText(for: 99) == "99")
+        #expect(TabTreeMetrics.badgeText(for: 100) == "99+")
     }
 
     @Test func coding() throws {

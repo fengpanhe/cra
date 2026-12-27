@@ -2229,8 +2229,7 @@ final class TabRowView: SidebarRowView, ArcTooltipTarget, NSTextFieldDelegate {
     var treeItemObservation: ObservationGate?
     var treeObservedID: UUID?
     private(set) var model: TabRowModel?
-    var treeArrow: SidebarGlyphButton?
-    var treeCount: NSTextField?
+    var treeDisclosure: TabTreeDisclosureOverlay?
     var treeGuides: TabTreeGuides?
     private let favicon = SidebarFaviconView.tabRow()
     private let titleLabel = NSTextField.sidebarLabel(size: CraMetrics.titleSize)
@@ -2959,7 +2958,6 @@ final class TabRowView: SidebarRowView, ArcTooltipTarget, NSTextFieldDelegate {
             closeButton.colors = colors
             shown.append(closeButton)
         }
-        if let count = treeCountAccessory(for: m) { shown.append(count) }
         // A tab with a Peek open keeps its badge at the row's end, as Arc's does: the × comes in before it on hover, and
         // the badge doesn't move (#944, #2677).
         if let peek = m.peekIcon, !m.editing {
@@ -3058,14 +3056,10 @@ final class TabRowView: SidebarRowView, ArcTooltipTarget, NSTextFieldDelegate {
     /// it, so the resting set is the one the title is written for (TabRowTrailing.restingControls).
     private var restingTrailingControls: [TabRowTrailing.Control] {
         guard let m = model, !m.editing else { return [] }
-        var controls = TabRowTrailing.restingControls(agentFace: m.agent ? agentFace.frame.width : nil,
-                                                      peekBadge: m.peekIcon != nil ? peekBadge.frame.width : nil,
-                                                      unreadDot: m.unread && !m.selected ? unreadDot.frame.width : nil,
-                                                      slot: Self.closeSize)
-        if let count = treeRestingControl() {
-            controls.insert(count, at: max(0, controls.count - (m.peekIcon != nil ? 1 : 0)))
-        }
-        return controls
+        return TabRowTrailing.restingControls(agentFace: m.agent ? agentFace.frame.width : nil,
+                                              peekBadge: m.peekIcon != nil ? peekBadge.frame.width : nil,
+                                              unreadDot: m.unread && !m.selected ? unreadDot.frame.width : nil,
+                                              slot: Self.closeSize)
     }
 
     /// Responsive tab titles: the model's shorter title when the page's title does not fit the row
