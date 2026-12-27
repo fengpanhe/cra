@@ -38,15 +38,16 @@ extension SpaceListView {
             }
             // A picked tab carries the other picks along, into a split as well (SplitDropPicks).
             let group = ui.group(for: id, in: store)
+            let moving = store.treeMoveTargets(group, expandBranches: drop.expandTreeBranches)
             switch drop.target {
             case .insert(let parent, let index)?:
-                store.moveItems(group, to: parent, index: index)
+                store.moveItems(moving, to: parent, index: index)
             case .split(let tab, let leading)?:
                 // Arc opens the tab a drag picks up, so the new split ends up open on its pane (#180).
                 if store.combineIntoSplit(id, picks: group, onto: tab, leading: leading) != nil { store.selectTab(id, window: ui.windowID) }
             case .into(let target)?:
                 if store.item(target)?.isFolder == true {
-                    store.dropIntoFolder(group, folder: target)
+                    store.dropIntoFolder(moving, folder: target)
                 } else {
                     for t in group { store.moveItem(t, to: target, index: nil) }
                 }

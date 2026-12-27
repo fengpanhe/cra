@@ -133,6 +133,33 @@ struct TabTreeTests {
         #expect(invalid == [b])
     }
 
+    @Test func guideLayoutHandlesSmallAndCappedIndents() {
+        let standard = TabTreeGuideLayout.compute(depth: 2, step: 16, maxOffset: 200, faviconWidth: 16, continuing: [0])
+        #expect(standard.offset == 32)
+        #expect(standard.verticalXs == [8])
+        #expect(standard.elbowX == 24)
+        #expect(standard.elbowEnd == 30)
+        #expect(!standard.elbowContinues)
+
+        // Small indent keeps ancestor columns consistently spaced without drifting left of the container.
+        let small = TabTreeGuideLayout.compute(depth: 2, step: 6, maxOffset: 200, faviconWidth: 16, continuing: [0])
+        #expect(small.offset == 12)
+        #expect(small.verticalXs == [3])
+        #expect(small.elbowX == 9)
+        #expect(small.elbowEnd == 10)
+
+        // Deep capped chains clamp the elbow onto the deepest visible rail instead of dropping it.
+        let capped = TabTreeGuideLayout.compute(depth: 10, step: 16, maxOffset: 80, faviconWidth: 16, continuing: [0, 9])
+        #expect(capped.offset == 80)
+        #expect(capped.verticalXs == [8])
+        #expect(capped.elbowX == 72)
+        #expect(capped.elbowEnd == 78)
+        #expect(capped.elbowContinues)
+
+        let zero = TabTreeGuideLayout.compute(depth: 2, step: 0, maxOffset: 200, faviconWidth: 16, continuing: [0])
+        #expect(zero.elbowX == nil && zero.verticalXs.isEmpty)
+    }
+
     @Test func coding() throws {
         let decoder = JSONDecoder(), encoder = JSONEncoder()
         let legacy = try decoder.decode(WindowSession.self, from: Data("{}".utf8))

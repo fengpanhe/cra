@@ -483,6 +483,38 @@ enum StoreTests {
         store.settings.treeTabsEnabled = true
         store.setExpanded(group, true, window: w)
         expect(store.shownTabs(under: space.todayContainerID, window: w).contains(child.id), "expanding restores the active row")
+
+        // Duplicate preserves the parent's subtree and creates a sibling after the branch.
+        let p = store.createTab(url: "https://example.com/p", in: space.id, window: w).id
+        let pSlot = store.treeSlot(from: p, space: space.id, window: w)
+        let pChild = store.createTab(url: "https://example.com/p-child", in: space.id, parent: pSlot?.parent,
+                                     index: pSlot?.index, window: w, treeParent: p).id
+        let dupP = store.duplicateTab(p, window: w)?.id
+        expect(dupP != nil && store.item(pChild)?.tab?.treeParentID == p, "duplicating a parent keeps its subtree intact")
+        expect(dupP.flatMap { store.item($0)?.tab?.treeParentID } == nil, "duplicating a root makes a sibling root")
+        let todayOrder = store.item(space.todayContainerID)?.children ?? []
+        if let pIdx = todayOrder.firstIndex(of: p), let cIdx = todayOrder.firstIndex(of: pChild),
+           let dIdx = dupP.flatMap({ todayOrder.firstIndex(of: $0) }) {
+            expect(pIdx < cIdx && cIdx < dIdx, "duplicate lands after the parent's entire subtree")
+        }
+        let dupChild = store.duplicateTab(pChild, window: w)?.id
+        expect(dupChild.flatMap { store.item($0)?.tab?.treeParentID } == p, "duplicating a child keeps the same tree parent")
+
+        // Cross-container moves (folder drop, Move to Group, New Group, Move to Space) carry the full branch.
+        expect(dupChild != nil && store.treeMoveTargets([pChild, p]) == [p, pChild, dupChild!], "overlapping move targets deduplicate in tree order")
+        expect(store.treeMoveTargets([p], expandBranches: false) == [p], "Option-drag keeps single-tab move targets")
+        store.moveTabToGroup(p, group: group)
+        expect(store.item(p)?.parentID == group && store.item(pChild)?.parentID == group, "Move to Group carries descendants")
+        expect(store.item(pChild)?.tab?.treeParentID == p, "internal parent link survives Move to Group")
+        let otherSpace = store.createSpace(title: "Other", emoji: "", focus: false)
+        store.moveTabs([p], toSpace: otherSpace.id)
+        expect(store.item(p)?.parentID == otherSpace.todayContainerID &&
+               store.item(pChild)?.parentID == otherSpace.todayContainerID, "Move to Space carries descendants")
+        expect(store.item(pChild)?.tab?.treeParentID == p, "internal parent link survives Move to Space")
+        let grouped = store.newGroup(with: p)
+        expect(grouped != nil && store.item(p)?.parentID == grouped && store.item(pChild)?.parentID == grouped,
+               "New Group with Tab carries descendants")
+        expect(store.item(pChild)?.tab?.treeParentID == p, "internal parent link survives New Group")
     }
 
     // promise: #2420

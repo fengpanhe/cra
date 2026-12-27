@@ -34,6 +34,30 @@ extension SidebarStore {
         return .init(parent: p, index: row.subtreeRange.upperBound)
     }
 
+    /// Places a duplicated tab after its entire subtree as a sibling so duplicating a parent never splits its children.
+    func treeDuplicatePlacement(of id: UUID, in parent: UUID) -> (index: Int, treeParent: UUID?)? {
+        guard settings.treeTabsEnabled, let tree = treeIndex(in: parent), let row = tree.rows[id] else { return nil }
+        return (row.subtreeRange.upperBound, row.parentID)
+    }
+
+    /// Expands cross-container moves (folder drops, Move to Space, New Group) to carry full branches without duplicates.
+    func treeMoveTargets(_ ids: [UUID], expandBranches: Bool = true) -> [UUID] {
+        guard settings.treeTabsEnabled, expandBranches else { return ids }
+        let requested = Set(ids)
+        var seen = Set<UUID>(), result: [UUID] = []
+        for id in ids {
+            if let tree = treeForTab(id), tree.ancestors(of: id).contains(where: requested.contains) { continue }
+            guard seen.insert(id).inserted else { continue }
+            result.append(id)
+            if let tree = treeForTab(id) {
+                for child in tree.branch(of: id).dropFirst() where seen.insert(child).inserted {
+                    result.append(child)
+                }
+            }
+        }
+        return result
+    }
+
     func setTreeParent(_ parent: UUID?, for id: UUID) {
         guard var tab = items[id]?.tab, tab.treeParentID != parent else { return }
         tab.treeParentID = parent

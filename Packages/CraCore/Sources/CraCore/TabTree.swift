@@ -1,4 +1,64 @@
+import CoreGraphics
 import Foundation
+
+public enum TabTreeMetrics {
+    public static let foldDuration: TimeInterval = 0.18
+    public static let maxContentReserve: CGFloat = 180
+    public static let guideGap: CGFloat = 2
+    public static let collapsedBadgePrefix = "▸ "
+}
+
+/// Pure guide geometry in row-local coordinates starting at the row's base leading edge.
+/// Keeps every ancestor rail aligned across all indent widths and preserves an elbow when capped.
+public struct TabTreeGuideLayout: Equatable, Sendable {
+    public let offset: CGFloat
+    public let width: CGFloat
+    public let verticalXs: [CGFloat]
+    public let elbowX: CGFloat?
+    public let elbowEnd: CGFloat
+    public let elbowContinues: Bool
+
+    public static func compute(depth: Int, step: CGFloat, maxOffset: CGFloat,
+                               faviconWidth: CGFloat, continuing: [Int]) -> Self {
+        guard depth > 0, step > 0 else {
+            return Self(offset: 0, width: 0, verticalXs: [], elbowX: nil, elbowEnd: 0, elbowContinues: false)
+        }
+        let cappedMax = max(0, maxOffset)
+        let offset = min(CGFloat(depth) * step, cappedMax)
+        let elbowEnd = max(0, offset - TabTreeMetrics.guideGap)
+        let origin = min(faviconWidth / 2, step / 2)
+        func colX(_ level: Int) -> CGFloat { CGFloat(level) * step + origin }
+
+        var verticals: [CGFloat] = []
+        var seen = Set<CGFloat>()
+        for level in continuing where level >= 0 {
+            let x = colX(level)
+            if x <= elbowEnd, seen.insert(x).inserted { verticals.append(x) }
+        }
+        verticals.sort()
+
+        let parentLevel = depth - 1
+        let rawParentX = colX(parentLevel)
+        let elbowX: CGFloat?
+        let elbowContinues: Bool
+        if rawParentX <= elbowEnd {
+            elbowX = rawParentX
+            elbowContinues = continuing.contains(parentLevel)
+        } else if elbowEnd >= origin {
+            let fittingLevel = Int(((elbowEnd - origin) / step).rounded(.down))
+            elbowX = colX(max(0, fittingLevel))
+            elbowContinues = continuing.contains(parentLevel) || continuing.contains(fittingLevel)
+        } else if elbowEnd > 0 {
+            elbowX = max(0, elbowEnd - min(step, 4))
+            elbowContinues = continuing.contains(parentLevel)
+        } else {
+            elbowX = nil
+            elbowContinues = false
+        }
+        return Self(offset: offset, width: offset, verticalXs: verticals,
+                    elbowX: elbowX, elbowEnd: elbowEnd, elbowContinues: elbowContinues)
+    }
+}
 
 /// The stored order stays authoritative. Only an ancestor still on the open path can
 /// parent the next tab. A group header or split closes that path.

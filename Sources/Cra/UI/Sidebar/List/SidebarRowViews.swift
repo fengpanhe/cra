@@ -492,6 +492,8 @@ final class SidebarGlyphButton: NSView, SidebarGlassButton {
     var takesFirstClick = false
     /// A middle click presses it as a click does (Reload, whose action tells the two apart: ReloadClick).
     var takesMiddleClick = false
+    /// When true, pointer hits fall through to the enclosing row so dragging still starts over the glyph.
+    var passesPointerEvents = false
     private let hold = ButtonHold()
     /// The hover fill, on a layer of its own so a press shrinks it (#1750).
     private var pressFill: SidebarPressFill!
@@ -852,7 +854,7 @@ final class SidebarGlyphButton: NSView, SidebarGlassButton {
     // Rows hide their buttons rather than remove them: a hidden one must not take the row's
     // clicks or run the action it had when it last showed (AppKit's hitTest skips hidden views).
     override func hitTest(_ point: NSPoint) -> NSView? {
-        !isHiddenOrHasHiddenAncestor && frame.insetBy(dx: -hitOutset, dy: 0).contains(point) ? self : nil
+        !passesPointerEvents && !isHiddenOrHasHiddenAncestor && frame.insetBy(dx: -hitOutset, dy: 0).contains(point) ? self : nil
     }
 
     /// Clicks and hover reach this far past the drawn box, left and right (the sidebar header's 2 pt gaps, #818).
@@ -2224,44 +2226,12 @@ struct TabRowModel: Equatable {
 }
 
 final class TabRowView: SidebarRowView, ArcTooltipTarget, NSTextFieldDelegate {
-    private(set) lazy var treeItemObservation = ObservationGate()
+    var treeItemObservation: ObservationGate?
+    var treeObservedID: UUID?
     private(set) var model: TabRowModel?
-    private lazy var treeArrow = SidebarGlyphButton(symbol: "chevron.right", size: 16, iconSize: 10,
-                                                    help: "", colors: colors) { [weak self] in
-        guard let self, let id = self.model?.id, let list = self.list else { return }
-        list.store.toggleTreeBranch(id, window: list.ui.windowID)
-    }
-    private lazy var treeCount = NSTextField.sidebarLabel(size: 11, weight: .medium)
-    private var guides: TabTreeGuides?
-
-    private func applyTree(_ m: TabRowModel) {
-        let branch = (m.tree?.descendantCount ?? 0) > 0
-        if branch {
-            if treeArrow.superview == nil { addSubview(treeArrow) }
-            let closed = m.tree?.isCollapsed == true
-            let help = closed ? L10n.tr("Expand Branch") : L10n.tr("Collapse Branch")
-            treeArrow.colors = colors
-            treeArrow.setSymbol(closed ? "chevron.right" : "chevron.down", iconSize: 10, help: help,
-                                animated: isHovered && model?.tree != nil && !ReduceMotion.isOn)
-            treeArrow.exposeAsButton(help)
-            treeArrow.isHidden = false
-        } else if model?.tree != nil { treeArrow.isHidden = true }
-        if let row = m.tree, row.depth > 0, m.treeIndent > 0 {
-            if guides == nil {
-                let view = TabTreeGuides()
-                addSubview(view)
-                guides = view
-            }
-            guides?.isHidden = false
-            guides?.ink = colors.separator
-            guides?.step = m.treeIndent
-            guides?.parentLevel = row.depth - 1
-            guides?.continuing = m.treeGuides
-            guides?.needsDisplay = true
-        } else { guides?.isHidden = true }
-        closeKind = nil
-        needsLayout = true
-    }
+    var treeArrow: SidebarGlyphButton?
+    var treeCount: NSTextField?
+    var treeGuides: TabTreeGuides?
     private let favicon = SidebarFaviconView.tabRow()
     private let titleLabel = NSTextField.sidebarLabel(size: CraMetrics.titleSize)
     /// Scenarios (cra://debug?spacesCardInk=): the name's colour as drawn.
@@ -2356,6 +2326,7 @@ final class TabRowView: SidebarRowView, ArcTooltipTarget, NSTextFieldDelegate {
         }
         if m.tree != model?.tree || (m.tree != nil && (m.treeIndent != model?.treeIndent || m.treeGuides != model?.treeGuides)) {
             applyTree(m)
+            closeKind = nil
         }
         model = m
         renameSweep.update(effectToken: m.tidyRename?.token, editing: m.editing)
@@ -2637,7 +2608,10 @@ final class TabRowView: SidebarRowView, ArcTooltipTarget, NSTextFieldDelegate {
         rebuildAccessories()
     }
 
-    override func hoverMoved(to point: NSPoint) { setOverIcon(canReset && iconRegion.contains(point)) }
+    override func hoverMoved(to point: NSPoint) {
+        setOverIcon(canReset && iconRegion.contains(point))
+        updateTreeDisclosureHover(at: point, faviconFrame: favicon.frame)
+    }
 
     private var canReset: Bool { model.map { $0.navigatedAway && !$0.editing && !$0.opensInToday } ?? false }
     /// Arc's icon region (TabCellView.BackgroundRegion.icon): the 36 pt square at the fill's left.
@@ -2739,9 +2713,7 @@ final class TabRowView: SidebarRowView, ArcTooltipTarget, NSTextFieldDelegate {
     /// the slash hides on the icon and, on a background row, on the body too.
     private func refreshIcon() {
         guard let m = model else { return }
-        let branch = (m.tree?.descendantCount ?? 0) > 0
-        favicon.isHidden = branch && isHovered
-        if branch { treeArrow.showGlyph(isHovered) }
+        refreshTreeIcon(favicon: favicon)
         if overIcon && !separating {
             favicon.show(m.homeIcon, flip: m.homeFlipIcon, colors: colors, opacity: m.fade)
         } else if let icon = m.liveIcon {
@@ -2987,13 +2959,7 @@ final class TabRowView: SidebarRowView, ArcTooltipTarget, NSTextFieldDelegate {
             closeButton.colors = colors
             shown.append(closeButton)
         }
-        if let row = m.tree, row.isCollapsed, row.descendantCount > 0, !m.editing {
-            treeCount.stringValue = String(row.descendantCount)
-            treeCount.textColor = colors.isDark ? .white : .black
-            treeCount.alphaValue = 0.65
-            treeCount.sizeToFit()
-            shown.append(treeCount)
-        }
+        if let count = treeCountAccessory(for: m) { shown.append(count) }
         // A tab with a Peek open keeps its badge at the row's end, as Arc's does: the × comes in before it on hover, and
         // the badge doesn't move (#944, #2677).
         if let peek = m.peekIcon, !m.editing {
@@ -3015,7 +2981,7 @@ final class TabRowView: SidebarRowView, ArcTooltipTarget, NSTextFieldDelegate {
         guard let m = model else { return }
         let h = bounds.height
         let start = CraMetrics.rowLeading + CGFloat(m.depth) * CraMetrics.indent
-        let offset = min(CGFloat(m.tree?.depth ?? 0) * m.treeIndent, max(0, bounds.width - start - 180))
+        let offset = treeIndentOffset(start: start)
         let lead = RecordingDot.leading(iconX: Double(start + offset), recording: showsCaptureDot)
         if let dx = lead.dotX {
             let d = CGFloat(RecordingDot.diameter)
@@ -3023,12 +2989,7 @@ final class TabRowView: SidebarRowView, ArcTooltipTarget, NSTextFieldDelegate {
         }
         var x = CGFloat(lead.iconX)
         favicon.frame = NSRect(x: x, y: (h - CraMetrics.favicon) / 2, width: CraMetrics.favicon, height: CraMetrics.favicon)
-        if (m.tree?.descendantCount ?? 0) > 0 { treeArrow.frame = favicon.frame }
-        if let guides, !guides.isHidden {
-            // For small indent settings keep the elbow just left of the icon.
-            let shift = max(0, CraMetrics.favicon / 2 + 4 - m.treeIndent)
-            guides.frame = NSRect(x: start + CraMetrics.favicon / 2 - shift, y: 0, width: offset + shift, height: h)
-        }
+        layoutTree(start: start, faviconFrame: favicon.frame)
         if let glow = agentGlow, !glow.isHidden { glow.place(around: fillRect, radius: fillCorner) }
         if let tint = agentTint, !tint.isHidden { tint.place(over: fillRect, radius: fillCorner) }
         if m.navigatedAway {
@@ -3097,10 +3058,14 @@ final class TabRowView: SidebarRowView, ArcTooltipTarget, NSTextFieldDelegate {
     /// it, so the resting set is the one the title is written for (TabRowTrailing.restingControls).
     private var restingTrailingControls: [TabRowTrailing.Control] {
         guard let m = model, !m.editing else { return [] }
-        return TabRowTrailing.restingControls(agentFace: m.agent ? agentFace.frame.width : nil,
-                                              peekBadge: m.peekIcon != nil ? peekBadge.frame.width : nil,
-                                              unreadDot: m.unread && !m.selected ? unreadDot.frame.width : nil,
-                                              slot: Self.closeSize)
+        var controls = TabRowTrailing.restingControls(agentFace: m.agent ? agentFace.frame.width : nil,
+                                                      peekBadge: m.peekIcon != nil ? peekBadge.frame.width : nil,
+                                                      unreadDot: m.unread && !m.selected ? unreadDot.frame.width : nil,
+                                                      slot: Self.closeSize)
+        if let count = treeRestingControl() {
+            controls.insert(count, at: max(0, controls.count - (m.peekIcon != nil ? 1 : 0)))
+        }
+        return controls
     }
 
     /// Responsive tab titles: the model's shorter title when the page's title does not fit the row
@@ -3198,7 +3163,8 @@ final class TabRowView: SidebarRowView, ArcTooltipTarget, NSTextFieldDelegate {
                                              modified: !event.modifierFlags.intersection([.command, .shift, .control, .option]).isEmpty,
                                              inPicks: list.closeGroup(for: m.id).count > 1,
                                              outsideShownSplit: list.outsideShownSplit(m.id)),
-              !(canReset && iconRegion.contains(point)) else { return false }
+              !(canReset && iconRegion.contains(point)),
+              !isOnTreeDisclosure(point, faviconFrame: favicon.frame) else { return false }
         list.ui.iconWentBack = nil
         list.ui.tabBeforePress = list.store.selectedTabID(window: list.ui.windowID)
         list.clickTab(m.id, event: event)
@@ -3209,6 +3175,7 @@ final class TabRowView: SidebarRowView, ArcTooltipTarget, NSTextFieldDelegate {
         guard let m = model, let list else { return }
         // A click on the row (not the field) ends a rename, so it can never get stuck.
         if m.editing { commitRename() }
+        if handleTreeDisclosureClick(event, at: point, faviconFrame: favicon.frame) { return }
 
         // A saved-page click must not reset the pin's page or turn a second click into Rename.
         if m.opensInToday, event.modifierFlags.intersection([.command, .shift, .control, .option]).isEmpty {
@@ -3992,6 +3959,7 @@ final class SplitRowView: SidebarRowView, NSTextFieldDelegate, ArcTooltipTarget 
         guard let m = model, let list else { return }
         // A click on the row (not the field) ends a rename, so it can never get stuck.
         if m.editing { commitRename() }
+        if handleTreeDisclosureClick(event, at: point, faviconFrame: favicon.frame) { return }
         // A renamed split opens on the pane that had focus last.
         let panes = m.cells.map(\.id)
         let focus = list.store.item(m.id)?.split?.focusTabID.flatMap { panes.contains($0) ? $0 : nil }
@@ -4748,11 +4716,7 @@ final class DividerRowView: SidebarRowView {
     private let line = NSView()
     /// Made the first time Clear shows, then kept and only faded in and out: the pager keeps a list per space, and each
     /// one's line made and dropped a button every time the pointer came into the sidebar or left it.
-    private lazy var foldTrees = SidebarGlyphButton(symbol: "arrow.up.and.down.text.horizontal", size: 18, iconSize: 11,
-                                                      help: L10n.tr("Collapse Other Branches"), colors: colors) { [weak self] in
-        guard let list = self?.list else { return }
-        list.store.collapseOtherTreeBranches(in: list.spaceID, window: list.ui.windowID)
-    }
+    var foldTrees: SidebarGlyphButton?
     private var clearButton: ClearButton?
     /// Clear's reveal, as Arc's (#1748): the line cut short at once and the word fading in over it; on the way out the
     /// word fades first and only then does the line grow back.
@@ -4922,12 +4886,7 @@ final class DividerRowView: SidebarRowView {
                 right = tidy.frame.minX + TidyButton.broomInkInset - 9.5
             }
         }
-        let trees = hasToday && showsTrees && tidy != .running
-        if trees && foldTrees.superview == nil { addSubview(foldTrees) }
-        foldTrees.isHidden = !trees
-        foldTrees.colors = colors
-        foldTrees.frame = NSRect(x: 14, y: (bounds.height - 18) / 2, width: 18, height: 18)
-        let left: CGFloat = trees ? 38 : 18
+        let left = layoutTreeFoldButton(visible: hasToday && showsTrees && tidy != .running)
         let thickness = Self.lineThickness
         line.frame = backingAlignedRect(NSRect(x: left, y: (bounds.height - thickness) / 2,
                                                width: max(0, right - left), height: thickness), options: .alignAllEdgesNearest)
@@ -5807,40 +5766,5 @@ extension SidebarGlyphButton: PointerHovering {
     var pointerHovered: Bool { hovering }
     func pointerHoverChecked(_ inside: Bool) {
         if hovering != inside { hovering = inside }
-    }
-}
-
-/// Draw only the visible portion of the indent, even on very deep chains.
-private final class TabTreeGuides: NSView {
-    var ink = NSColor.separatorColor
-    var step: CGFloat = 16
-    var parentLevel = 0
-    var continuing: [Int] = []
-    override var isFlipped: Bool { true }
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-    override func draw(_ dirtyRect: NSRect) {
-        guard step > 0, bounds.width > 0 else { return }
-        ink.setStroke()
-        let path = NSBezierPath()
-        path.lineWidth = 1
-        // Leave the favicon unobstructed, including at the indentation cap.
-        let end = max(0, bounds.width - CraMetrics.favicon / 2 - 2)
-        for level in continuing {
-            let x = CGFloat(level) * step + 0.5
-            guard x <= end else { continue }
-            path.move(to: NSPoint(x: x, y: 0))
-            path.line(to: NSPoint(x: x, y: bounds.height))
-        }
-        let x = CGFloat(parentLevel) * step + 0.5
-        if x <= end {
-            if !continuing.contains(parentLevel) {
-                path.move(to: NSPoint(x: x, y: 0))
-                path.line(to: NSPoint(x: x, y: bounds.midY))
-            } else {
-                path.move(to: NSPoint(x: x, y: bounds.midY))
-            }
-            path.line(to: NSPoint(x: end, y: bounds.midY))
-        }
-        path.stroke()
     }
 }

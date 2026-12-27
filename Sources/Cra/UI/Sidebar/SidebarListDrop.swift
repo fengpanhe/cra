@@ -28,6 +28,7 @@ struct SidebarListDrop: Equatable {
     /// nil while the drop would leave the item where it is.
     var target: Target?
     var treeDrop: TabTreeDrop?
+    var expandTreeBranches = true
     /// Insertion line in the list's coordinate space.
     var line: Line?
     /// The rows on either side of the line, nudged apart.

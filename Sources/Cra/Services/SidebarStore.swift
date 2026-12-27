@@ -1870,10 +1870,12 @@ extension SidebarStore {
         } else {
             var after = id
             if let split = items[parent], split.isSplit, let outer = split.parentID { (after, parent) = (split.id, outer) }
-            let idx = (items[parent]?.children.firstIndex(of: after) ?? 0) + 1
+            let treePlace = after == id ? treeDuplicatePlacement(of: id, in: parent) : nil
+            let idx = treePlace?.index ?? ((items[parent]?.children.firstIndex(of: after) ?? 0) + 1)
             // A duplicate stays in the tab's container (#1535).
             copy = createTab(url: t.url, title: t.savedTitle, customTitle: it.title, in: space, pinned: false,
-                             select: select, parent: parent, index: idx, window: window, container: t.containerID)
+                             select: select, parent: parent, index: idx, window: window, container: t.containerID,
+                             treeParent: treePlace?.treeParent)
         }
         duplicatePage(id, copy.id)
         guard !select else { return copy }
@@ -2991,7 +2993,7 @@ extension SidebarStore {
     /// favorites and pinned tabs join the end of their section, Today tabs lead the new Today,
     /// each keeping its order. What the space already lists stays where it is, favorites it shares (#154) too.
     func moveTabs(_ ids: [UUID], toSpace sid: UUID, following: UUID? = nil) {
-        let ids = SpaceDock.taken(ids.filter { items[$0] != nil }) { isInSpace($0, sid) }
+        let ids = SpaceDock.taken(treeMoveTargets(ids).filter { items[$0] != nil }) { isInSpace($0, sid) }
         guard let space = spaces[sid], let first = ids.first else { return }
         let from = spaceID(ofItem: first)
         let moved = Set(ids + ids.flatMap { tabs(under: $0).map(\.id) })
@@ -3285,7 +3287,7 @@ extension SidebarStore {
     @discardableResult
     func newGroup(with tab: UUID) -> UUID? {
         guard let place = newGroupPlace(with: tab) else { return nil }
-        return makeGroup(at: place, holding: [LinkGroupFolder.row(of: tab, item: { self.items[$0] })])
+        return makeGroup(at: place, holding: treeMoveTargets([LinkGroupFolder.row(of: tab, item: { self.items[$0] })]))
     }
 
     /// New Group with Tab's and New Group with N Tabs' group at `place`, open, holding `tabs` in their order; a closed group
@@ -3345,7 +3347,7 @@ extension SidebarStore {
     @discardableResult
     func newGroup(with picks: [UUID]) -> UUID? {
         guard let place = newGroupPlace(with: picks) else { return nil }
-        return makeGroup(at: place, holding: picks)
+        return makeGroup(at: place, holding: treeMoveTargets(picks))
     }
 
     /// Where New Group puts its empty group in the space `sid`, where Arc's New Folder is (TabGroupEdits.newGroup(inToday:)):
@@ -3478,8 +3480,9 @@ extension SidebarStore {
     /// Move to Group ▸: the tab goes to the group's end, and a closed group keeps it in sight while it is the open tab, as
     /// a closed folder keeps an open tab dropped on it.
     func moveTabToGroup(_ tab: UUID, group: UUID) {
-        moveItem(tab, to: group, index: nil)
-        peekOpenTabs(in: [tab])
+        let moving = treeMoveTargets([tab])
+        moveItems(moving, to: group, index: nil)
+        peekOpenTabs(in: moving)
     }
 
     // Rows read their own expansion, collapse and selection through these. They depend on

@@ -503,13 +503,15 @@ enum SidebarMenus {
                         let picks = ids.filter { !folders.contains($0) && store.item($0) != nil }
                         let tabIDs = store.treeCloseTargets(picks, window: ui.windowID)
                         if tabIDs != picks { store.keepClosedPicks(tabIDs, front: open) }
-                        for id in tabIDs.filter({ $0 != open }) + tabIDs.filter({ $0 == open }) {
-                            if store.isPinned(id) {
-                                store.archiveTab(id, reason: .manual)
-                            } else if cards {
-                                actions.closeTabAsCommandW(id)
-                            } else {
-                                actions.closeTab(id)
+                        store.batchTreeCloses(tabIDs) {
+                            for id in tabIDs.filter({ $0 != open }) + tabIDs.filter({ $0 == open }) {
+                                if store.isPinned(id) {
+                                    store.archiveTab(id, reason: .manual)
+                                } else if cards {
+                                    actions.closeTabAsCommandW(id)
+                                } else {
+                                    actions.closeTab(id)
+                                }
                             }
                         }
                         ui.clearPicks()

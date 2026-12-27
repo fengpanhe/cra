@@ -1335,7 +1335,7 @@ final class SpaceListView: NSView, NSDraggingSource {
         let folderExpanded = toggledFolders.first?.expanded
         let motion: SidebarRowMotion? = if wasSynced && window != nil && ui.spaceSwipe == 0
             && ((!folding && folderExpanded == nil) || !ReduceMotion.isOn) {
-            folding ? SidebarRowMotion(duration: 0.18, timing: SidebarListMetrics.gapTiming)
+            folding ? SidebarRowMotion(duration: TabTreeMetrics.foldDuration, timing: SidebarListMetrics.gapTiming)
                 : SidebarListMetrics.motion(slide: hadGap || restRows != nil, folderExpanded: folderExpanded)
         } else {
             nil
@@ -1457,12 +1457,14 @@ final class SpaceListView: NSView, NSDraggingSource {
             guard let tab = v as? TabRowView else { return }
             if m.tree != nil {
                 let id = m.id
-                tab.treeItemObservation.track({ store.items.observe(id) }) { [weak self, weak tab] in
+                tab.observeTreeItem(id) { [weak self, weak tab] in
                     guard let self, let tab, self.views[.item(id)] === tab else { return }
                     guard shouldSyncNow else { stale = true; return }
                     guard let i = treePositions[id], rows.indices.contains(i), let next = model(rows[i]) else { return }
                     configure(tab, next)
                 }
+            } else {
+                tab.clearTreeObservation()
             }
             tab.apply(m)
         case .folder(let m): (v as? FolderRowView)?.apply(m, motion: folderMotion)
@@ -4075,7 +4077,7 @@ final class SpaceListView: NSView, NSDraggingSource {
             }
         }
 
-        var drop = SidebarListDrop(draggedID: id, target: target)
+        var drop = SidebarListDrop(draggedID: id, target: target, expandTreeBranches: !standardTreeDrag)
         guard case .insert(let parent, let index)? = target else { return drop }
         // Empty space and the edges of split/group rows also move whole branches.
         if !standardTreeDrag, isTab, let tree = store.treeIndex(in: parent),
