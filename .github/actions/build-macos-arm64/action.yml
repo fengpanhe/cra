@@ -1,0 +1,49 @@
+name: Build and package Cra (macOS ARM64)
+description: Builds, verifies, packages, and uploads an ad-hoc signed Cra.app for Apple Silicon.
+
+runs:
+  using: composite
+  steps:
+    - name: Check Apple Silicon toolchain
+      shell: bash
+      env:
+        CRA_ARCH: arm64
+      run: |
+        uname -m
+        test "$(uname -m)" = "$CRA_ARCH"
+        xcodebuild -version
+        swift --version
+
+    - name: Cache Chromium engine
+      uses: actions/cache@v6
+      with:
+        path: vendor/engine
+        key: engine-${{ runner.arch }}-${{ hashFiles('scripts/fetch-engine.sh') }}
+
+    - name: Cache Sparkle
+      uses: actions/cache@v6
+      with:
+        path: vendor/sparkle
+        key: sparkle-${{ runner.arch }}-${{ hashFiles('scripts/fetch-sparkle.sh') }}
+
+    - name: Build ad-hoc signed app
+      shell: bash
+      env:
+        CRA_ARCH: arm64
+      run: scripts/build.sh release
+
+    - name: Verify and package Cra.app
+      shell: bash
+      run: |
+        lipo -verify_arch arm64 build/Cra.app/Contents/MacOS/Cra
+        codesign --verify --deep --strict --verbose=2 build/Cra.app
+        ditto -c -k --keepParent build/Cra.app build/Cra-macOS-arm64.zip
+
+    - name: Upload Cra.app archive
+      uses: actions/upload-artifact@v7
+      with:
+        name: Cra-macOS-arm64-${{ github.sha }}
+        path: build/Cra-macOS-arm64.zip
+        if-no-files-found: error
+        compression-level: 0
+        retention-days: 7
