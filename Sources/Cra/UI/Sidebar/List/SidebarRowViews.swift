@@ -3959,7 +3959,6 @@ final class SplitRowView: SidebarRowView, NSTextFieldDelegate, ArcTooltipTarget 
         guard let m = model, let list else { return }
         // A click on the row (not the field) ends a rename, so it can never get stuck.
         if m.editing { commitRename() }
-        if handleTreeDisclosureClick(event, at: point, faviconFrame: favicon.frame) { return }
         // A renamed split opens on the pane that had focus last.
         let panes = m.cells.map(\.id)
         let focus = list.store.item(m.id)?.split?.focusTabID.flatMap { panes.contains($0) ? $0 : nil }

@@ -18,11 +18,21 @@ public struct TabTreeGuideLayout: Equatable, Sendable {
     public let elbowEnd: CGFloat
     public let elbowContinues: Bool
 
+    public static let empty = Self(offset: 0, width: 0, verticalXs: [], elbowX: nil, elbowEnd: 0, elbowContinues: false)
+
+    public init(offset: CGFloat, width: CGFloat, verticalXs: [CGFloat],
+                elbowX: CGFloat?, elbowEnd: CGFloat, elbowContinues: Bool) {
+        self.offset = offset
+        self.width = width
+        self.verticalXs = verticalXs
+        self.elbowX = elbowX
+        self.elbowEnd = elbowEnd
+        self.elbowContinues = elbowContinues
+    }
+
     public static func compute(depth: Int, step: CGFloat, maxOffset: CGFloat,
                                faviconWidth: CGFloat, continuing: [Int]) -> Self {
-        guard depth > 0, step > 0 else {
-            return Self(offset: 0, width: 0, verticalXs: [], elbowX: nil, elbowEnd: 0, elbowContinues: false)
-        }
+        guard depth > 0, step > 0 else { return .empty }
         let cappedMax = max(0, maxOffset)
         let offset = min(CGFloat(depth) * step, cappedMax)
         let elbowEnd = max(0, offset - TabTreeMetrics.guideGap)

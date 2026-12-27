@@ -157,7 +157,7 @@ extension DividerRowView {
 /// Draws precomputed tree rails and elbow lines for a mounted row.
 final class TabTreeGuides: NSView {
     var ink = NSColor.separatorColor
-    var plan = TabTreeGuideLayout(offset: 0, width: 0, verticalXs: [], elbowX: nil, elbowEnd: 0, elbowContinues: false)
+    var plan = TabTreeGuideLayout.empty
     override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
