@@ -1,0 +1,132 @@
+name: Retry macOS ARM64 Build
+
+# External retry guard for `macOS ARM64 Build` on `feat/treetab`.
+# Unlike in-workflow retries, a `workflow_run` listener also recovers when GitHub aborts the run with
+# a workflow-level Internal server error after `xcode-27` runner acquisition fails, and a clean rerun
+# can finish green. Retries strictly only when every unstarted cancelled xcode-27 job carries GitHub's
+# hosted-runner acquisition failure annotation, no build job already succeeded, no job failed or was
+# cancelled after starting, and the commit is still the tip of `feat/treetab`.
+on:
+  workflow_run:
+    workflows: ["macOS ARM64 Build"]
+    types: [completed]
+
+permissions:
+  actions: write
+  checks: read
+  contents: read
+
+concurrency:
+  group: retry-macos-arm64-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+jobs:
+  retry:
+    if: >-
+      github.event.workflow_run.head_branch == 'feat/treetab'
+      && (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch')
+      && github.event.workflow_run.conclusion != 'success'
+      && github.event.workflow_run.run_attempt < 4
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Retry build only on confirmed runner acquisition failure
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          import sys
+          import urllib.parse
+
+          EXPECTED_MSG = "The job was not acquired by Runner of type hosted even after multiple attempts"
+          repo = os.environ["GH_REPO"]
+          run_id = os.environ["RUN"]
+          attempt = os.environ["ATTEMPT"]
+          sha = os.environ["SHA"]
+          branch = os.environ["BRANCH"]
+
+          def gh_json(endpoint):
+              out = subprocess.check_output(["gh", "api", endpoint], text=True)
+              return json.loads(out)
+
+          def job_started(job):
+              return any(
+                  step.get("conclusion") not in (None, "skipped")
+                  for step in (job.get("steps") or [])
+              )
+
+          def decide(jobs, fetch_annotations):
+              xcode_jobs = [j for j in jobs if j.get("labels") == ["xcode-27"]]
+              if any(j.get("conclusion") == "success" for j in xcode_jobs):
+                  return False, "A build job already succeeded in this attempt. Skipping retry."
+
+              broken = [
+                  j.get("name", "<unnamed>")
+                  for j in jobs
+                  if j.get("conclusion") in ("failure", "timed_out", "startup_failure", "action_required")
+                  or (j.get("conclusion") == "cancelled" and job_started(j))
+              ]
+              if broken:
+                  return False, "Build failed, timed out, or was cancelled after starting: " + ", ".join(broken)
+
+              unstarted_xcode = [
+                  j for j in xcode_jobs
+                  if j.get("conclusion") == "cancelled"
+                  and (j.get("runner_id") or 0) == 0
+                  and (j.get("runner_name") or "") == ""
+                  and not job_started(j)
+              ]
+              if not unstarted_xcode:
+                  return False, "No unassigned cancelled xcode-27 job found. Skipping retry."
+
+              other_cancelled_xcode = [
+                  j.get("name", "<unnamed>")
+                  for j in xcode_jobs
+                  if j.get("conclusion") == "cancelled" and j not in unstarted_xcode
+              ]
+              if other_cancelled_xcode:
+                  return False, "Unexpected cancelled xcode-27 job state: " + ", ".join(other_cancelled_xcode)
+
+              for job in unstarted_xcode:
+                  annotations = fetch_annotations(job["id"])
+                  has_runner_err = any(
+                      a.get("annotation_level") == "failure" and a.get("message") == EXPECTED_MSG
+                      for a in annotations
+                  )
+                  if not has_runner_err:
+                      return False, f"Job {job.get('name')} lacks runner acquisition failure annotation. Skipping retry."
+
+              names = ", ".join(j.get("name", str(j.get("id"))) for j in unstarted_xcode)
+              return True, f"Confirmed runner acquisition failure on: {names}"
+
+          encoded_branch = urllib.parse.quote(branch, safe="")
+          head = gh_json(f"repos/{repo}/commits/{encoded_branch}")["sha"]
+          if head != sha:
+              print(f"Branch {branch} moved on to {head} (run sha {sha}). Skipping retry.")
+              sys.exit(0)
+
+          jobs_payload = gh_json(f"repos/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100")
+          jobs = jobs_payload.get("jobs", [])
+          should_retry, reason = decide(
+              jobs,
+              lambda jid: gh_json(f"repos/{repo}/check-runs/{jid}/annotations"),
+          )
+          print(reason)
+          if not should_retry:
+              sys.exit(0)
+
+          res = subprocess.run(["gh", "run", "rerun", run_id, "--repo", repo, "--failed"])
+          if res.returncode != 0:
+              print("gh run rerun --failed exited non-zero; falling back to full rerun.", file=sys.stderr)
+              subprocess.check_call(["gh", "run", "rerun", run_id, "--repo", repo])
+          PY
