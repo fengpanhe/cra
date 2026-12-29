@@ -7,84 +7,14 @@ on:
 
 permissions:
   contents: read
-  actions: read
-  checks: read
 
 concurrency:
   group: macos-arm64-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  build1:
-    name: Cra.app (arm64, release) attempt 1
-    runs-on: xcode-27
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/build-macos-arm64
-
-  # Only a cancelled, unassigned attempt 1 with the hosted runner error can start attempt 2.
-  check2:
-    name: Check retry after attempt 1
-    needs: build1
-    if: always() && needs.build1.result == 'cancelled'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      retry: ${{ steps.check.outputs.retry }}
-    steps:
-      - name: Check runner acquisition error
-        id: check
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          RUN: ${{ github.run_id }}
-          ATTEMPT: ${{ github.run_attempt }}
-          SHA: ${{ github.sha }}
-          REF_TYPE: ${{ github.ref_type }}
-          REF_NAME: ${{ github.ref_name }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          api="repos/$GH_REPO"
-          if [[ "$REF_TYPE" == "branch" && -n "$REF_NAME" ]]; then
-            encoded_ref=$(jq -rn --arg ref "$REF_NAME" '$ref|@uri')
-            head=$(gh api "$api/commits/$encoded_ref" --jq .sha)
-            if [[ "$head" != "$SHA" ]]; then
-              echo "Branch $REF_NAME moved to $head. Skipping retry."
-              exit 0
-            fi
-          fi
-          jobs=$(gh api "$api/actions/runs/$RUN/attempts/$ATTEMPT/jobs?per_page=100")
-          job=$(jq -r '
-            [.jobs[] | select(.name == "Cra.app (arm64, release) attempt 1")] |
-            select(length == 1) | .[0] |
-            select(
-              .labels == ["xcode-27"] and
-              .conclusion == "cancelled" and
-              (.runner_id // 0) == 0 and
-              (.runner_name // "") == "" and
-              ([(.steps // [])[] | select(.conclusion != null and .conclusion != "skipped")] | length) == 0
-            ) | .id // empty' <<< "$jobs")
-          if [[ -z "$job" ]]; then
-            echo "Attempt 1 started or was not an unassigned xcode-27 job. Skipping retry."
-            exit 0
-          fi
-          annotations=$(gh api "$api/check-runs/$job/annotations")
-          if ! jq -e 'any(.[]; .annotation_level == "failure" and
-              .message == "The job was not acquired by Runner of type hosted even after multiple attempts")' <<< "$annotations" >/dev/null; then
-            echo "No runner acquisition error on attempt 1. Skipping retry."
-            exit 0
-          fi
-          echo "Confirmed runner acquisition failure on attempt 1. Enabling attempt 2."
-          echo "retry=true" >> "$GITHUB_OUTPUT"
-
-  build2:
-    name: Cra.app (arm64, release) attempt 2
-    needs: check2
-    if: always() && !cancelled() && needs.check2.outputs.retry == 'true'
+  build:
+    name: Cra.app (arm64, release)
     runs-on: xcode-27
     timeout-minutes: 60
     steps:
