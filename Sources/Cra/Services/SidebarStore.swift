@@ -41,7 +41,6 @@ final class SidebarStore {
 
     /// Observed item by item (ItemTable): a view re-renders when an item it read changes.
     let items = ItemTable()
-    @ObservationIgnored private var treeWindowSignals: [UUID: ItemSignal] = [:]
 
     private(set) var archive: [ArchivedItem] = [] {
         didSet {
@@ -79,11 +78,7 @@ final class SidebarStore {
             if oldValue.askOnPage && !settings.askOnPage {
                 NotificationCenter.default.post(name: AskOnPage.disabledNotification, object: self)
             }
-            if settings.treeTabsEnabled && !oldValue.treeTabsEnabled {
-                repairTreeLists(all: true)
-                touch()
-            }
-            scheduleSettingsSave()
+            treeTabsSettingChanged(from: oldValue); scheduleSettingsSave()
             changedHere()
             if settings.tidyDownloads != oldValue.tidyDownloads { tidyDownloadsChanged(settings.tidyDownloads) }
             if settings.tidyTabs != oldValue.tidyTabs { tidyTabsChanged(settings.tidyTabs) }
@@ -949,7 +944,7 @@ extension SidebarStore {
         let own = isStandalone(window: id) ? gone.focusedSpaceID : nil
         prefs.windows.removeAll { $0.id == id }
         pinnedPeeks[id] = nil
-        treeWindowSignals[id] = nil
+        items.forgetTreeWindow(id)
         for tab in shownInWindow.keys { shownInWindow[tab]?[id] = nil }
         if activeWindowID == id { activeWindowID = prefs.windows.first { !isStandalone(window: $0.id) }?.id ?? prefs.windows[0].id }
         if let sid = own, let space = spaces[sid] {
@@ -3592,8 +3587,7 @@ extension SidebarStore {
     /// Observe selection and folds independently of dimensions, focus history and scrolling.
     func treeWindowState(_ id: UUID?) -> WindowSession {
         let session = untrackedWindow(id)
-        if treeWindowSignals[session.id] == nil { treeWindowSignals[session.id] = ItemSignal() }
-        _ = treeWindowSignals[session.id]?.version
+        items.observeTreeWindow(session.id)
         return session
     }
 
@@ -3606,7 +3600,7 @@ extension SidebarStore {
             var changed: Set<UUID?> = []
             let before = was.flatMap { Self.openTab(in: $0, firstSpace: first) }, now = Self.openTab(in: w, firstSpace: first)
             if before != now || was?.collapsedTreeTabs != w.collapsedTreeTabs {
-                treeWindowSignals[w.id]?.version &+= 1
+                items.notifyTreeWindow(w.id)
             }
             if before != now { changed.formUnion([before, now]) }
             let oldPicks = was?.selectedTabPerSpace ?? [:]

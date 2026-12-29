@@ -58,6 +58,12 @@ extension SidebarStore {
         return result
     }
 
+    func treeTabsSettingChanged(from old: AppSettings) {
+        guard settings.treeTabsEnabled && !old.treeTabsEnabled else { return }
+        repairTreeLists(all: true)
+        touch()
+    }
+
     func setTreeParent(_ parent: UUID?, for id: UUID) {
         guard var tab = items[id]?.tab, tab.treeParentID != parent else { return }
         tab.treeParentID = parent

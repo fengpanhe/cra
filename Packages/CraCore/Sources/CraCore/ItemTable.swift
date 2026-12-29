@@ -33,6 +33,20 @@ public final class ItemTable {
     @ObservationIgnored private(set) var treeBuildCount = 0
     @ObservationIgnored public private(set) var treeChildren: [UUID: Set<UUID>] = [:]
     @ObservationIgnored private var changedLists: Set<UUID> = []
+    @ObservationIgnored private var treeWindowSignals: [UUID: ItemSignal] = [:]
+
+    public func observeTreeWindow(_ id: UUID) {
+        if treeWindowSignals[id] == nil { treeWindowSignals[id] = ItemSignal() }
+        _ = treeWindowSignals[id]?.version
+    }
+
+    public func notifyTreeWindow(_ id: UUID) {
+        treeWindowSignals[id]?.version &+= 1
+    }
+
+    public func forgetTreeWindow(_ id: UUID) {
+        treeWindowSignals[id] = nil
+    }
 
     /// For structural walks such as Tidy eligibility. A tab changing kind or
     /// parent invalidates its parent signal. A title or activity change does not.
