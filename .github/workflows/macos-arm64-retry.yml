@@ -26,9 +26,9 @@ jobs:
       github.event.workflow_run.head_branch == 'feat/treetab'
       && (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch')
       && github.event.workflow_run.conclusion != 'success'
-      && github.event.workflow_run.run_attempt < 4
+      && github.event.workflow_run.run_attempt < 11
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 20
     steps:
       - name: Retry build only on confirmed runner acquisition failure
         env:
@@ -46,9 +46,11 @@ jobs:
           import os
           import subprocess
           import sys
+          import time
           import urllib.parse
 
           EXPECTED_MSG = "The job was not acquired by Runner of type hosted even after multiple attempts"
+          RETRY_DELAY_SECONDS = 600
           repo = os.environ["GH_REPO"]
           run_id = os.environ["RUN"]
           attempt = os.environ["ATTEMPT"]
@@ -123,6 +125,19 @@ jobs:
           )
           print(reason)
           if not should_retry:
+              sys.exit(0)
+
+          print(f"Waiting {RETRY_DELAY_SECONDS}s before retrying attempt {attempt}...", flush=True)
+          time.sleep(RETRY_DELAY_SECONDS)
+
+          head_after = gh_json(f"repos/{repo}/commits/{encoded_branch}")["sha"]
+          if head_after != sha:
+              print(f"Branch {branch} moved on to {head_after} during cooldown (run sha {sha}). Skipping retry.")
+              sys.exit(0)
+
+          run_state = gh_json(f"repos/{repo}/actions/runs/{run_id}")
+          if str(run_state.get("run_attempt")) != str(attempt) or run_state.get("status") != "completed":
+              print(f"Run {run_id} already progressed (status={run_state.get('status')}, attempt={run_state.get('run_attempt')}). Skipping retry.")
               sys.exit(0)
 
           res = subprocess.run(["gh", "run", "rerun", run_id, "--repo", repo, "--failed"])
