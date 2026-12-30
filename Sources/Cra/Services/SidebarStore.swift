@@ -858,7 +858,7 @@ extension SidebarStore {
 
     /// Runs `steps` as one change to the sidebar, as archiveTabs is one for its lot (#614): the revision, the save and the
     /// change notice come once, at the end, when a step changed something. A nested call joins the outer one.
-    private func asOneChange(_ steps: () -> Void) {
+    func asOneChange(_ steps: () -> Void) {
         guard !holdingChange else { return steps() }
         holdingChange = true
         steps()
@@ -1882,10 +1882,10 @@ extension SidebarStore {
     /// Arc's ⌥-drag (#1067, Arc 1.175, SidebarOptionDrop): a new tab of the dragged tab's page where it was let go,
     /// at `index` of `parent` (the pinned list, Today or a folder), and open; the dragged tab stays where it was.
     @discardableResult
-    func copyTab(_ id: UUID, to parent: UUID, index: Int, window: UUID? = nil) -> SidebarItem? {
+    func copyTab(_ id: UUID, to parent: UUID, index: Int, window: UUID? = nil, treeParent: UUID? = nil) -> SidebarItem? {
         guard let t = items[id]?.tab, items[parent] != nil, let space = spaceID(ofItem: parent, window: window) else { return nil }
         return createTab(url: t.url, title: t.savedTitle, in: space, select: true, parent: parent, index: index, window: window,
-                         container: t.containerID)
+                         container: t.containerID, treeParent: treeParent)
     }
 
     /// Arc saves a duplicate (and a Favorite's separated page, #801) read and never visited (isUnread false, no timeLastActiveAt): no unread
@@ -2460,6 +2460,7 @@ extension SidebarStore {
             parentID = (spaceID(ofItem: first.id).flatMap { spaces[$0] } ?? focusedSpace).todayContainerID
             at = 0
         }
+        if let treeAt = prepareTreeForSplit(tabs: tabs.map(\.id), anchor: first.id, in: parentID) { at = treeAt }
         var split = SidebarItem.split(parent: parentID)
         var s = SplitData()
         s.timeLastActiveAt = clock.now
@@ -2513,16 +2514,23 @@ extension SidebarStore {
               let parentID = target.parentID, items[parentID]?.isSplit == false, !isFavorite(targetID) else {
             return createSplit(with: panes, at: targetID)
         }
-        for id in dragged where items[id]?.parentID != parentID {
-            moveItem(id, to: parentID, index: items[parentID]?.children.firstIndex(of: targetID))
-            guard items[id]?.parentID == parentID else { return nil }
+        var made: SidebarItem?
+        asOneChange {
+            let leaving = Set(panes)
+            promoteLeftBehindTreeChildren(of: dragged, excluding: leaving)
+            let moveAt = treeSplitBoundary(for: targetID, excluding: leaving, in: parentID) ?? items[parentID]?.children.firstIndex(of: targetID)
+            for id in dragged where items[id]?.parentID != parentID {
+                moveItem(id, to: parentID, index: moveAt)
+                guard items[id]?.parentID == parentID else { return }
+            }
+            guard let split = createSplit(with: panes, at: targetID, inPlace: true), var sd = split.split else { return }
+            // Arc focuses the dropped tab's pane (the ring and the full toolbar are on it).
+            sd.focusTabID = draggedID
+            items[split.id]?.data = .split(sd)
+            touch()
+            made = items[split.id]
         }
-        guard let split = createSplit(with: panes, at: targetID, inPlace: true), var sd = split.split else { return nil }
-        // Arc focuses the dropped tab's pane (the ring and the full toolbar are on it).
-        sd.focusTabID = draggedID
-        items[split.id]?.data = .split(sd)
-        touch()
-        return items[split.id]
+        return made
     }
 
     /// The pane that stands for `tabID` in its split (the tab itself, or the
@@ -3451,6 +3459,7 @@ extension SidebarStore {
                 f.expandedFolders.insert(made)
             }
         }
+        copyTreeFolds(from: copy.originals)
         touch()
         return copy.group
     }

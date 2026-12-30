@@ -46,6 +46,15 @@ struct TabTreeTests {
         #expect(TabTreeEdits.move([c], to: .indent, in: tree)?.parent == b)
         #expect(TabTreeEdits.move([d], to: .promote, in: tree)?.parent == a)
         #expect(TabTreeEdits.move([d], to: .detach, in: tree)?.order == [a, b, c, d, e])
+        #expect(TabTreePlacement.insertion(.before(a), in: tree) == .init(parent: nil, index: 0))
+        #expect(TabTreePlacement.insertion(.after(a), in: tree) == .init(parent: nil, index: 4))
+        #expect(TabTreePlacement.insertion(.child(a), in: tree) == .init(parent: a, index: 4))
+        #expect(TabTreePlacement.insertion(.before(b), in: tree) == .init(parent: a, index: 1))
+        #expect(TabTreePlacement.insertion(.after(b), in: tree) == .init(parent: a, index: 3))
+        #expect(TabTreePlacement.insertion(.child(b), in: tree) == .init(parent: b, index: 3))
+        #expect(TabTreePlacement.insertion(.root(at: 4), in: tree) == .init(parent: nil, index: 4))
+        #expect(TabTreePlacement.insertion(.root(at: 2), in: tree) == nil)
+        #expect(TabTreePlacement.insertion(.promote, in: tree) == nil)
     }
 
     @Test func guidesEndOnLastDirectChild() {

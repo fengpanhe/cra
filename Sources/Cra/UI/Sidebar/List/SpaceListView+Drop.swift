@@ -22,18 +22,20 @@ extension SpaceListView {
     /// `copying` (see `copies`): a new tab of the dragged tab's page goes where it's let go, and opens; the dragged
     /// tab stays where it was.
     func applyDrop(_ drop: SidebarListDrop, copying: Bool = false) {
-        if let operation = drop.treeDrop {
-            store.moveTreeBranches(ui.group(for: drop.draggedID, in: store), to: operation, window: ui.windowID)
-            return
-        }
         store.withPinningWindow(ui.windowID) {
             let id = drop.draggedID
             if copying {
                 switch drop.target {
-                case .insert(let parent, let index)?: store.copyTab(id, to: parent, index: index, window: ui.windowID)
-                case .into(let folder)?: store.copyTab(id, to: folder, index: 0, window: ui.windowID)
+                case .insert(let parent, let index)?:
+                    store.copyTab(id, to: parent, index: index, window: ui.windowID, treeParent: drop.treeParent)
+                case .into(let folder)?:
+                    store.copyTab(id, to: folder, index: 0, window: ui.windowID)
                 default: break
                 }
+                return
+            }
+            if let operation = drop.treeDrop {
+                store.moveTreeBranches(ui.group(for: id, in: store), to: operation, in: drop.insertParent, window: ui.windowID)
                 return
             }
             // A picked tab carries the other picks along, into a split as well (SplitDropPicks).
@@ -41,7 +43,11 @@ extension SpaceListView {
             let moving = store.treeMoveTargets(group, expandBranches: drop.expandTreeBranches)
             switch drop.target {
             case .insert(let parent, let index)?:
-                store.moveItems(moving, to: parent, index: index)
+                if drop.treeParent != nil || !drop.expandTreeBranches {
+                    store.moveItemsWithTreeParent(moving, to: parent, index: index, treeParent: drop.treeParent, window: ui.windowID)
+                } else {
+                    store.moveItems(moving, to: parent, index: index)
+                }
             case .split(let tab, let leading)?:
                 // Arc opens the tab a drag picks up, so the new split ends up open on its pane (#180).
                 if store.combineIntoSplit(id, picks: group, onto: tab, leading: leading) != nil { store.selectTab(id, window: ui.windowID) }

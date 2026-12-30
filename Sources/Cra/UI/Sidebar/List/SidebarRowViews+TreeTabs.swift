@@ -233,9 +233,9 @@ extension DividerRowView {
         if visible {
             let button = foldTrees ?? {
                 let b = SidebarGlyphButton(symbol: "arrow.up.and.down.text.horizontal", size: 18, iconSize: 11,
-                                           help: L10n.tr("Collapse Other Branches"), colors: colors) { [weak self] in
+                                           help: L10n.tr("Collapse All"), colors: colors) { [weak self] in
                     guard let list = self?.list else { return }
-                    list.store.collapseOtherTreeBranches(in: list.spaceID, window: list.ui.windowID)
+                    list.store.collapseAll(in: list.spaceID, window: list.ui.windowID)
                 }
                 addSubview(b)
                 foldTrees = b

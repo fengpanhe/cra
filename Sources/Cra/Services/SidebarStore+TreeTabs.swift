@@ -118,6 +118,54 @@ extension SidebarStore {
         }
     }
 
+    func copyTreeFolds(from originals: [UUID: UUID]) {
+        guard settings.treeTabsEnabled else { return }
+        for session in prefs.windows where !session.collapsedTreeTabs.isEmpty {
+            let folded = originals.compactMap { made, original in
+                items[made]?.isTab == true && session.collapsedTreeTabs.contains(original) ? made : nil
+            }
+            if !folded.isEmpty { updateWindow(session.id) { $0.collapsedTreeTabs.formUnion(folded) } }
+        }
+    }
+
+    func treeInsertion(for drop: TabTreeDrop, in container: UUID? = nil) -> (parent: UUID, index: Int, treeParent: UUID?)? {
+        let list: UUID?
+        switch drop {
+        case .before(let id), .after(let id), .child(let id): list = items[id]?.parentID
+        case .root: list = container
+        case .promote, .indent, .detach: return nil
+        }
+        guard let list, let tree = treeIndex(in: list),
+              let slot = TabTreePlacement.insertion(drop, in: tree) else { return nil }
+        return (list, slot.index, slot.parent)
+    }
+
+    func treeSplitBoundary(for anchor: UUID, excluding leaving: Set<UUID>, in parent: UUID) -> Int? {
+        guard settings.treeTabsEnabled, let tree = treeIndex(in: parent),
+              let survivingRoot = tree.ancestors(of: anchor).last(where: { !leaving.contains($0) }),
+              let rootRow = tree.rows[survivingRoot] else { return nil }
+        return rootRow.subtreeRange.upperBound
+    }
+
+    func prepareTreeForSplit(tabs: [UUID], anchor: UUID, in parent: UUID) -> Int? {
+        guard settings.treeTabsEnabled else { return nil }
+        let leaving = Set(tabs)
+        promoteLeftBehindTreeChildren(of: tabs, excluding: leaving)
+        return treeSplitBoundary(for: anchor, excluding: leaving, in: parent)
+    }
+
+    func promoteLeftBehindTreeChildren(of ids: [UUID], excluding movingSet: Set<UUID>) {
+        guard settings.treeTabsInitialized else { return }
+        for id in ids {
+            guard let from = items[id]?.parentID else { continue }
+            var ancestor = items[id]?.tab?.treeParentID
+            while let a = ancestor, movingSet.contains(a) { ancestor = items[a]?.tab?.treeParentID }
+            for child in items.treeChildren[id] ?? [] where items[child]?.parentID == from && !movingSet.contains(child) {
+                setTreeParent(ancestor, for: child)
+            }
+        }
+    }
+
     func collapseOtherTreeBranches(in sid: UUID, keeping keep: UUID? = nil, window w: UUID) {
         guard let space = space(sid), settings.treeTabsEnabled else { return }
         let active = selectedTabID(in: sid, window: w)
@@ -134,13 +182,92 @@ extension SidebarStore {
         updateWindow(w) { $0.collapsedTreeTabs.formUnion(ids) }
     }
 
-    func moveTreeBranches(_ ids: [UUID], to drop: TabTreeDrop, window w: UUID) {
-        guard let first = ids.first, let list = items[first]?.parentID, let tree = treeForTab(first),
-              let move = TabTreeEdits.move(ids, to: drop, in: tree) else { return }
-        items[list]?.children = move.order
-        for root in move.roots { setTreeParent(move.parent, for: root) }
-        if let parent = move.parent { updateWindow(w) { $0.collapsedTreeTabs.remove(parent) } }
-        touch()
+    /// Collapses every folder in `sid` (Pinned and Today, nested included) and every tree branch in Today and its groups.
+    func collapseAll(in sid: UUID, window w: UUID) {
+        guard let space = space(sid) else { return }
+        if settings.treeTabsEnabled, let active = selectedTabID(in: sid, window: w),
+           let tree = treeForTab(active), let root = tree.ancestors(of: active).last {
+            if focusedSpaceID(window: w) == sid {
+                selectTab(root, window: w)
+            } else {
+                updateWindow(w) { $0.selectedTabPerSpace[sid] = root }
+            }
+        }
+        setAllFoldersExpanded(false, inSpace: sid, window: w)
+        guard settings.treeTabsEnabled else { return }
+        var ids = Set<UUID>(), pending = [space.todayContainerID], visited = Set<UUID>()
+        while let p = pending.popLast() {
+            guard visited.insert(p).inserted, let container = items[p] else { continue }
+            pending += container.children.filter { items[$0]?.isFolder == true }
+            guard let tree = treeIndex(in: p) else { continue }
+            for row in tree.rows.values where row.descendantCount > 0 {
+                ids.insert(row.id)
+            }
+        }
+        if !ids.isEmpty { updateWindow(w) { $0.collapsedTreeTabs.formUnion(ids) } }
+    }
+
+    func moveTreeBranches(_ ids: [UUID], to drop: TabTreeDrop, in targetList: UUID? = nil, window w: UUID) {
+        guard let first = ids.first else { return }
+        if let list = items[first]?.parentID, targetList == nil || targetList == list,
+           let tree = treeForTab(first), ids.allSatisfy({ tree.rows[$0] != nil }),
+           let move = TabTreeEdits.move(ids, to: drop, in: tree) {
+            items[list]?.children = move.order
+            for root in move.roots { setTreeParent(move.parent, for: root) }
+            if let parent = move.parent { updateWindow(w) { $0.collapsedTreeTabs.remove(parent) } }
+            touch()
+            return
+        }
+        guard let place = treeInsertion(for: drop, in: targetList) else { return }
+        let moving = treeMoveTargets(ids, expandBranches: true)
+        guard !moving.isEmpty else { return }
+        let movingSet = Set(moving)
+        switch drop {
+        case .before(let tid), .after(let tid), .child(let tid):
+            guard !movingSet.contains(tid) else { return }
+        case .root: break
+        case .promote, .indent, .detach: return
+        }
+        let movedRoots = moving.filter { id in
+            guard let parent = items[id]?.tab?.treeParentID,
+                  items[parent]?.parentID == items[id]?.parentID else { return true }
+            return !movingSet.contains(parent)
+        }
+        asOneChange {
+            moveItems(moving, to: place.parent, index: place.index)
+            var movedAny = false
+            for root in movedRoots where items[root]?.parentID == place.parent {
+                setTreeParent(place.treeParent, for: root)
+                movedAny = true
+            }
+            if movedAny, let parent = place.treeParent {
+                updateWindow(w) { $0.collapsedTreeTabs.remove(parent) }
+            }
+        }
+    }
+
+    func moveItemsWithTreeParent(_ ids: [UUID], to parent: UUID, index: Int?, treeParent: UUID?, window w: UUID) {
+        guard settings.treeTabsEnabled, treeContainer(parent) != nil else {
+            moveItems(ids, to: parent, index: index)
+            return
+        }
+        let movingSet = Set(ids)
+        let movedRoots = ids.filter { id in
+            guard let p = items[id]?.tab?.treeParentID, items[p]?.parentID == items[id]?.parentID else { return true }
+            return !movingSet.contains(p)
+        }
+        asOneChange {
+            promoteLeftBehindTreeChildren(of: ids, excluding: movingSet)
+            moveItems(ids, to: parent, index: index)
+            var movedAny = false
+            for root in movedRoots where items[root]?.parentID == parent {
+                setTreeParent(treeParent, for: root)
+                movedAny = true
+            }
+            if movedAny, let treeParent {
+                updateWindow(w) { $0.collapsedTreeTabs.remove(treeParent) }
+            }
+        }
     }
 
     func treeCloseTargets(_ ids: [UUID], window w: UUID) -> [UUID] {

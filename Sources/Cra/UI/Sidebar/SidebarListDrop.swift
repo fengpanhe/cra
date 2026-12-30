@@ -28,7 +28,9 @@ struct SidebarListDrop: Equatable {
     /// nil while the drop would leave the item where it is.
     var target: Target?
     var treeDrop: TabTreeDrop?
+    var treeParent: UUID?
     var expandTreeBranches = true
+    var insertParent: UUID? { if case .insert(let parent, _)? = target { return parent }; return nil }
     /// Insertion line in the list's coordinate space.
     var line: Line?
     /// The rows on either side of the line, nudged apart.

@@ -515,6 +515,90 @@ enum StoreTests {
         expect(grouped != nil && store.item(p)?.parentID == grouped && store.item(pChild)?.parentID == grouped,
                "New Group with Tab carries descendants")
         expect(store.item(pChild)?.tab?.treeParentID == p, "internal parent link survives New Group")
+
+        // Cross-group tree drops, external insertions, Option-copies, and splits keep existing branches intact.
+        let g1 = store.createFolder(named: "G1", in: space.todayContainerID).id
+        let g2 = store.createFolder(named: "G2", in: space.todayContainerID).id
+        let ga = store.createTab(url: "https://example.com/ga", in: space.id, parent: g1, window: w).id
+        let gb = store.createTab(url: "https://example.com/gb", in: space.id, parent: g1, window: w, treeParent: ga).id
+        let gc = store.createTab(url: "https://example.com/gc", in: space.id, parent: g1, window: w, treeParent: ga).id
+        let gx = store.createTab(url: "https://example.com/gx", in: space.id, parent: g2, window: w).id
+        let gy = store.createTab(url: "https://example.com/gy", in: space.id, parent: g2, window: w, treeParent: gx).id
+        store.toggleTreeBranch(ga, window: w)
+        // External link / insertion after a collapsed root lands after its subtree without detaching children or unfolding.
+        if let afterGA = store.treeInsertion(for: .after(ga)) {
+            let ext = store.createTab(url: "https://example.com/ext", in: space.id, select: false,
+                                      parent: afterGA.parent, index: afterGA.index, window: w, treeParent: afterGA.treeParent).id
+            expect(store.item(gb)?.tab?.treeParentID == ga && store.item(gc)?.tab?.treeParentID == ga,
+                   "external insertion after a collapsed root keeps its children attached")
+            expect(store.window(w).collapsedTreeTabs.contains(ga), "external insertion after a collapsed root keeps it collapsed")
+            expect(store.item(g1)?.children == [ga, gb, gc, ext], "external insertion lands after the whole branch")
+        }
+        // Cross-group branch drop after ga keeps ga's subtree and gx->gy intact; child drop nests under ga.
+        store.moveTreeBranches([gx], to: .after(ga), window: w)
+        expect(store.item(gb)?.tab?.treeParentID == ga && store.item(gc)?.tab?.treeParentID == ga,
+               "cross-group drop after a root preserves existing children")
+        expect(store.item(gx)?.parentID == g1 && store.item(gy)?.parentID == g1 && store.item(gy)?.tab?.treeParentID == gx,
+               "cross-group drop preserves dragged branch hierarchy")
+        store.moveTreeBranches([gx], to: .child(ga), window: w)
+        expect(store.item(gx)?.tab?.treeParentID == ga && store.item(gy)?.tab?.treeParentID == gx,
+               "child drop nests the dragged branch under the target")
+        expect(!store.window(w).collapsedTreeTabs.contains(ga), "dropping as child expands the target branch")
+
+        // Option-drag copy after a parent keeps its children attached; sibling copy under parent keeps parent link.
+        if let afterGB = store.treeInsertion(for: .after(gb)) {
+            let copied = store.copyTab(gx, to: afterGB.parent, index: afterGB.index, window: w, treeParent: afterGB.treeParent)?.id
+            expect(copied.flatMap { store.item($0)?.tab?.treeParentID } == ga, "Option-copy after a child stays a sibling under its parent")
+            expect(store.item(gc)?.tab?.treeParentID == ga, "Option-copy does not detach following siblings")
+        }
+
+        // Combining a child tab into a split preserves its sibling under the parent.
+        let splitOther = store.createTab(url: "https://example.com/split-other", in: space.id, parent: g2, window: w).id
+        expect(store.combineIntoSplit(splitOther, onto: gb, leading: false) != nil, "child tab can form a split")
+        expect(store.item(gc)?.tab?.treeParentID == ga, "creating a split on a child keeps surviving siblings under their parent")
+
+        // Duplicating a group preserves its multi-level tree hierarchy and per-window folds.
+        let dupSrc = store.createFolder(named: "DupSrc", in: space.todayContainerID).id
+        let d1 = store.createTab(url: "https://example.com/d1", in: space.id, parent: dupSrc, window: w).id
+        let d2 = store.createTab(url: "https://example.com/d2", in: space.id, parent: dupSrc, window: w, treeParent: d1).id
+        let d3 = store.createTab(url: "https://example.com/d3", in: space.id, parent: dupSrc, window: w, treeParent: d2).id
+        store.toggleTreeBranch(d1, window: w)
+        if let dupGroup = store.duplicateGroup(dupSrc, window: w), let dupKids = store.item(dupGroup)?.children {
+            expect(dupKids.count == 3, "duplicated group has all three tabs")
+            expect(store.item(dupKids[0])?.tab?.treeParentID == nil &&
+                   store.item(dupKids[1])?.tab?.treeParentID == dupKids[0] &&
+                   store.item(dupKids[2])?.tab?.treeParentID == dupKids[1],
+                   "duplicated group preserves three-level tree hierarchy pointing within the copy")
+            expect(store.window(w).collapsedTreeTabs.contains(dupKids[0]), "duplicated group keeps window fold state")
+            expect(!store.window(second.id).collapsedTreeTabs.contains(dupKids[0]), "other windows stay expanded")
+        }
+
+        // Collapse All collapses every folder (Pinned and Today, nested included) and every tree branch in the current space only.
+        let pinFolder = store.createFolder(named: "PinFolder", in: space.pinnedContainerID).id
+        let pinNested = store.createFolder(named: "PinNested", in: pinFolder).id
+        let todayFolder = store.createFolder(named: "TodayFolder", in: space.todayContainerID).id
+        let tfRoot = store.createTab(url: "https://example.com/tf-root", in: space.id, parent: todayFolder, window: w).id
+        let tfMid = store.createTab(url: "https://example.com/tf-mid", in: space.id, parent: todayFolder, window: w, treeParent: tfRoot).id
+        _ = store.createTab(url: "https://example.com/tf-leaf", in: space.id, parent: todayFolder, window: w, treeParent: tfMid).id
+        let topRoot = store.createTab(url: "https://example.com/top-root", in: space.id, window: w).id
+        let topMid = store.createTab(url: "https://example.com/top-mid", in: space.id, window: w, treeParent: topRoot).id
+        let topLeaf = store.createTab(url: "https://example.com/top-leaf", in: space.id, window: w, treeParent: topMid).id
+        let otherPinFolder = store.createFolder(named: "OtherPin", in: otherSpace.pinnedContainerID).id
+        let otherRoot = store.createTab(url: "https://example.com/other-root", in: otherSpace.id, window: w).id
+        _ = store.createTab(url: "https://example.com/other-child", in: otherSpace.id, window: w, treeParent: otherRoot).id
+        store.selectTab(topLeaf, window: w)
+        store.collapseAll(in: space.id, window: w)
+        expect(!store.isExpanded(pinFolder, window: w) && !store.isExpanded(pinNested, window: w) && !store.isExpanded(todayFolder, window: w),
+               "Collapse All folds every pinned, nested, and Today folder in the current space")
+        expect(store.window(w).collapsedTreeTabs.contains(topRoot) && store.window(w).collapsedTreeTabs.contains(topMid) &&
+               store.window(w).collapsedTreeTabs.contains(tfRoot) && store.window(w).collapsedTreeTabs.contains(tfMid),
+               "Collapse All folds both top-level and nested tree branches in Today and its folders")
+        expect(store.selectedTabID(in: space.id, window: w) == topRoot,
+               "Collapse All lifts selection from a collapsed descendant to its root so branches stay folded")
+        expect(store.isExpanded(otherPinFolder, window: w) && !store.window(w).collapsedTreeTabs.contains(otherRoot),
+               "Collapse All leaves other spaces untouched")
+        expect(store.isExpanded(pinFolder, window: second.id) && !store.window(second.id).collapsedTreeTabs.contains(topRoot),
+               "Collapse All leaves other windows untouched")
     }
 
     // promise: #2420

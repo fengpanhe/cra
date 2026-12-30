@@ -411,7 +411,7 @@ public enum TabGroupEdits {
     public static func duplicate(_ group: UUID, item: (UUID) -> SidebarItem?, opener: UUID?, now: Date) -> Duplicate? {
         guard let root = item(group), root.isFolder, !root.isLiveFolder else { return nil }
         var items: [SidebarItem] = [], originals: [UUID: UUID] = [:], icons: [String: String] = [:]
-        func copy(_ original: SidebarItem, parent: UUID?, depth: Int) -> UUID? {
+        func copy(_ original: SidebarItem, parent: UUID?, depth: Int, treeParent: UUID? = nil) -> UUID? {
             guard depth < 64 else { return nil }
             var c: SidebarItem
             switch original.data {
@@ -421,6 +421,7 @@ public enum TabGroupEdits {
                 data.faviconKey = t.faviconKey
                 data.containerID = t.containerID
                 data.activeTabBeforeCreationID = opener
+                data.treeParentID = treeParent
                 c.data = .tab(data)
             case .split:
                 c = .split(parent: parent)
@@ -444,7 +445,9 @@ public enum TabGroupEdits {
             c.createdAt = now
             var copies: [UUID: UUID] = [:]
             for child in original.children {
-                guard let o = item(child), let id = copy(o, parent: c.id, depth: depth + 1) else { continue }
+                guard let o = item(child) else { continue }
+                let copiedTreeParent = original.isFolder ? o.tab?.treeParentID.flatMap { copies[$0] } : nil
+                guard let id = copy(o, parent: c.id, depth: depth + 1, treeParent: copiedTreeParent) else { continue }
                 copies[child] = id
                 c.children.append(id)
             }

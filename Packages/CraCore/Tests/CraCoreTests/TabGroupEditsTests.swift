@@ -1069,6 +1069,46 @@ struct TabGroupEditsTests {
         }
     }
 
+    /// Duplicating a group preserves each tab's Tree Tabs parent within its own copied folder (nested groups included),
+    /// while dropping any stale reference that points outside the copied folder.
+    @Test func duplicatePreservesTreeHierarchyWithinCopiedFolders() throws {
+        var today = SidebarItem.container(.today(spaceID: space))
+        var group = SidebarItem.folder("Research", parent: today.id)
+        var nested = SidebarItem.folder("Deep", parent: group.id)
+        let outside = SidebarItem.tab("https://outside.example", parent: today.id)
+        let a = SidebarItem.tab("https://a.example", parent: group.id)
+        let b = Self.editing(SidebarItem.tab("https://b.example", parent: group.id)) { $0.treeParentID = a.id }
+        let c = Self.editing(SidebarItem.tab("https://c.example", parent: group.id)) { $0.treeParentID = b.id }
+        let stray = Self.editing(SidebarItem.tab("https://stray.example", parent: group.id)) { $0.treeParentID = outside.id }
+        let n1 = SidebarItem.tab("https://n1.example", parent: nested.id)
+        let n2 = Self.editing(SidebarItem.tab("https://n2.example", parent: nested.id)) { $0.treeParentID = n1.id }
+        nested.children = [n1.id, n2.id]
+        group.children = [a.id, b.id, c.id, nested.id, stray.id]
+        today.children = [outside.id, group.id]
+        let all = lookup([today, outside, group, nested, a, b, c, stray, n1, n2])
+
+        let copy = try #require(TabGroupEdits.duplicate(group.id, item: all, opener: nil, now: Date(timeIntervalSince1970: 0)))
+        let byID = Dictionary(uniqueKeysWithValues: copy.items.map { ($0.id, $0) })
+        let copiedGroup = try #require(byID[copy.group])
+        #expect(copiedGroup.children.count == 5)
+        let aCopy = copiedGroup.children[0], bCopy = copiedGroup.children[1], cCopy = copiedGroup.children[2]
+        let nestedCopyID = copiedGroup.children[3], strayCopy = copiedGroup.children[4]
+        #expect(byID[aCopy]?.tab?.treeParentID == nil)
+        #expect(byID[bCopy]?.tab?.treeParentID == aCopy)
+        #expect(byID[cCopy]?.tab?.treeParentID == bCopy)
+        #expect(byID[strayCopy]?.tab?.treeParentID == nil)
+        let copiedTree = TabTreeIndex(copiedGroup) { byID[$0] }
+        #expect(copiedTree.rows[aCopy]?.depth == 0)
+        #expect(copiedTree.rows[bCopy]?.depth == 1)
+        #expect(copiedTree.rows[cCopy]?.depth == 2)
+
+        let nestedCopy = try #require(byID[nestedCopyID])
+        #expect(nestedCopy.children.count == 2)
+        let n1Copy = nestedCopy.children[0], n2Copy = nestedCopy.children[1]
+        #expect(byID[n1Copy]?.tab?.treeParentID == nil)
+        #expect(byID[n2Copy]?.tab?.treeParentID == n1Copy)
+    }
+
     /// ⌥⌘T's group: the folder or group around the open tab, a pane's split's group, a Tidy Tabs or ⌘-click group, a
     /// group inside a group; none for a loose tab, a loose split's pane, a favorite or a tab in a live folder.
     @Test func newTabInGroupGoesToTheOpenTabsGroup() {

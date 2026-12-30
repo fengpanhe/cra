@@ -185,17 +185,30 @@ public struct TabTreePlacement: Equatable {
     public let parent: UUID?
     public let index: Int
 
-    public static func destination(_ drop: TabTreeDrop, source: UUID, tree: TabTreeIndex) -> Self? {
-        guard let row = tree.rows[source] else { return nil }
+    /// Resolves where an external item (link, copy, or branch from another container) lands in `tree`.
+    public static func insertion(_ drop: TabTreeDrop, in tree: TabTreeIndex) -> Self? {
         switch drop {
         case .before(let id), .after(let id), .child(let id):
-            guard let target = tree.rows[id], !row.subtreeRange.contains(target.subtreeRange.lowerBound) else { return nil }
+            guard let target = tree.rows[id] else { return nil }
             return Self(parent: drop == .child(id) ? id : target.parentID,
                         index: drop == .before(id) ? target.subtreeRange.lowerBound : target.subtreeRange.upperBound)
         case .root(let index):
             guard (0...tree.order.count).contains(index),
                   index == tree.order.count || tree.rows[tree.order[index]]?.parentID == nil else { return nil }
             return Self(parent: nil, index: index)
+        case .promote, .indent, .detach:
+            return nil
+        }
+    }
+
+    public static func destination(_ drop: TabTreeDrop, source: UUID, tree: TabTreeIndex) -> Self? {
+        guard let row = tree.rows[source] else { return nil }
+        switch drop {
+        case .before(let id), .after(let id), .child(let id):
+            guard let target = tree.rows[id], !row.subtreeRange.contains(target.subtreeRange.lowerBound) else { return nil }
+            return insertion(drop, in: tree)
+        case .root:
+            return insertion(drop, in: tree)
         case .promote, .detach:
             guard let parent = row.parentID else { return nil }
             let anchor = drop == .promote ? parent : tree.ancestors(of: source).last ?? parent
